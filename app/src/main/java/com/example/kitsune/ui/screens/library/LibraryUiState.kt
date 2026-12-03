@@ -2,6 +2,17 @@ package com.example.kitsune.ui.screens.library
 
 import com.example.kitsune.data.entity.ComicEntity
 
+enum class LibraryDisplayMode(val displayName: String) {
+    GRID("Grid"),
+    LIST("List")
+}
+
+enum class LibraryStatusFilter(val displayName: String) {
+    ALL("All"),
+    COMPLETED("Completed"),
+    NOT_COMPLETED("Not Completed")
+}
+
 enum class SortOption(val displayName: String) {
     TITLE_ASC("Title (A-Z)"),
     TITLE_DESC("Title (Z-A)"),
@@ -53,9 +64,12 @@ sealed interface LibraryUiState {
         val issuesCount: Int = 0,
         val searchQuery: String = "",
         val sortOption: SortOption = SortOption.TITLE_ASC,
+        val statusFilter: LibraryStatusFilter = LibraryStatusFilter.ALL,
         val isBookmarkedOnly: Boolean = false,
         val selectedComicIds: Set<Long> = emptySet(),
-        val isSelectionMode: Boolean = false
+        val isSelectionMode: Boolean = false,
+        val displayMode: LibraryDisplayMode = LibraryDisplayMode.GRID,
+        val isRefreshing: Boolean = false
     ) : LibraryUiState
 
     /**
@@ -67,7 +81,10 @@ sealed interface LibraryUiState {
         val searchQuery: String = "",
         val gridColumns: Int = 3,
         val sortOption: SortOption = SortOption.TITLE_ASC,
-        val isBookmarkedOnly: Boolean = false
+        val statusFilter: LibraryStatusFilter = LibraryStatusFilter.ALL,
+        val isBookmarkedOnly: Boolean = false,
+        val displayMode: LibraryDisplayMode = LibraryDisplayMode.GRID,
+        val isRefreshing: Boolean = false
     ) : LibraryUiState
 
     /**

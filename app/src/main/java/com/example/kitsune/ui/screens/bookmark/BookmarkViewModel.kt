@@ -12,9 +12,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -36,11 +36,24 @@ class BookmarkViewModel(
                 flowOf(BookmarkLandingUiState.RootNotConfigured)
             } else {
                 libraryRepository.observeAllBookmarkCollections()
-                    .map { collections ->
+                    .flatMapLatest { collections ->
                         if (collections.isEmpty()) {
-                            BookmarkLandingUiState.EmptyNoCollections
+                            flowOf(BookmarkLandingUiState.EmptyNoCollections)
                         } else {
-                            BookmarkLandingUiState.Success(collections)
+                            val countFlows = collections.map { col ->
+                                libraryRepository.observeComicsInBookmarkCollection(col.id, rootUri)
+                                    .let { flow ->
+                                        kotlinx.coroutines.flow.flow {
+                                            flow.collect { comics -> emit(col.id to comics.size) }
+                                        }
+                                    }
+                            }
+                            combine(countFlows) { pairs ->
+                                BookmarkLandingUiState.Success(
+                                    collections = collections,
+                                    itemCounts = pairs.toMap()
+                                )
+                            }
                         }
                     }
             }
@@ -54,7 +67,7 @@ class BookmarkViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Lazily,
             initialValue = BookmarkLandingUiState.Loading
         )
 

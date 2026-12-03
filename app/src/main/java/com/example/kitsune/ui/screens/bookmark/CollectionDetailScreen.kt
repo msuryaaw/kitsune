@@ -28,7 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOff
-import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -69,6 +69,7 @@ import coil.request.SuccessResult
 import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.entity.ComicEntity
 import com.example.kitsune.ui.components.KitsuneBackToolbar
+import com.example.kitsune.ui.components.KitsuneDisplayAndSortingSheet
 import com.example.kitsune.ui.components.KitsuneEmptyState
 import com.example.kitsune.ui.components.KitsuneSearchField
 import com.example.kitsune.ui.screens.library.CoverUiState
@@ -105,7 +106,7 @@ fun CollectionDetailScreen(
         when (val state = uiState) {
             is CollectionDetailUiState.Loading -> {
                 KitsuneBackToolbar(
-                    title = "Collection",
+                    title = "",
                     onBack = onBackClick
                 )
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -217,16 +218,15 @@ private fun CollectionDetailContent(
     }
 
     if (showSortAndGridSheet) {
-        SortAndGridBottomSheet(
-            currentSort = state.sortOption,
-            currentGrid = state.gridColumns,
-            onSortSelected = { sort ->
-                viewModel.setSortOption(sort)
-                showSortAndGridSheet = false
-            },
-            onGridSelected = { cols ->
+        KitsuneDisplayAndSortingSheet(
+            gridColumns = state.gridColumns,
+            onGridColumnsChange = { cols ->
                 viewModel.setGridColumns(cols)
-                showSortAndGridSheet = false
+            },
+            sortOptions = BookmarkSortOption.entries.map { it to it.displayName },
+            selectedSort = state.sortOption,
+            onSortOptionChange = { sort ->
+                viewModel.setSortOption(sort)
             },
             onDismiss = { showSortAndGridSheet = false }
         )
@@ -247,7 +247,16 @@ private fun CollectionDetailContent(
             // Header with Back and Collection Title
             KitsuneBackToolbar(
                 title = state.collection.name,
-                onBack = onBackClick
+                onBack = onBackClick,
+                badgeCount = state.comics.size,
+                actions = {
+                    IconButton(onClick = { showSortAndGridSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Display and Filter Options"
+                        )
+                    }
+                }
             )
 
             Spacer(modifier = Modifier.height(Spacing.small))
@@ -277,30 +286,6 @@ private fun CollectionDetailContent(
                 }
             }
 
-            // Controls & Count Bar
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.small),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${state.comics.size} items",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                OutlinedButton(
-                    onClick = { showSortAndGridSheet = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.GridView,
-                        contentDescription = "Sort and Grid Settings",
-                        modifier = Modifier.padding(end = 4.dp)
-                    )
-                    Text("Sort & Grid")
-                }
-            }
         }
 
         if (state.comics.isEmpty()) {
@@ -437,12 +422,7 @@ private fun BookmarkCoverImage(
     ) {
         var acquiredFile: File? = null
         try {
-            val cacheResult = viewModel.getCoverFile(comic.id)
-            val file = when (cacheResult) {
-                is CoverCacheResult.Hit -> cacheResult.file
-                is CoverCacheResult.Success -> cacheResult.file
-                else -> null
-            }
+            val file = viewModel.getExistingCoverFile(comic.id)
 
             if (file == null || !file.isFile || !file.exists()) {
                 value = CoverUiState.Unavailable
@@ -608,72 +588,5 @@ private fun RemoveFromBookmarkConfirmationDialog(
             }
         }
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SortAndGridBottomSheet(
-    currentSort: BookmarkSortOption,
-    currentGrid: Int,
-    onSortSelected: (BookmarkSortOption) -> Unit,
-    onGridSelected: (Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                text = "Sort & grid",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            Text(
-                text = "Sort by",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                BookmarkSortOption.entries.forEach { option ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSortSelected(option) }
-                            .padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(text = option.displayName, style = MaterialTheme.typography.bodyLarge)
-                        RadioButton(
-                            selected = currentSort == option,
-                            onClick = { onSortSelected(option) }
-                        )
-                    }
-                }
-            }
-
-            Text(
-                text = "Columns",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(2, 3, 4).forEach { cols ->
-                    FilterChip(
-                        selected = currentGrid == cols,
-                        onClick = { onGridSelected(cols) },
-                        label = { Text("${cols}x") }
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
 }
 

@@ -3,9 +3,11 @@ package com.example.kitsune.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -46,6 +48,7 @@ fun KitsuneBackToolbar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    badgeCount: Int? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Row(
@@ -58,13 +61,21 @@ fun KitsuneBackToolbar(
         IconButton(onClick = onBack) {
             Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
         }
-        Text(
-            text = title,
+        Row(
             modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (badgeCount != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                KitsuneCountBadge(count = badgeCount)
+            }
+        }
         actions()
     }
 }

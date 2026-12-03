@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -89,8 +88,8 @@ class CollectionDetailViewModel(
 
                                     val statusFiltered = when (filter) {
                                         BookmarkStatusFilter.ALL -> searchFiltered
-                                        BookmarkStatusFilter.COMPLETED -> searchFiltered.filter { isComicCompleted(it.id) }
-                                        BookmarkStatusFilter.NOT_COMPLETED -> searchFiltered.filter { !isComicCompleted(it.id) }
+                                        BookmarkStatusFilter.COMPLETED -> searchFiltered.filter { libraryRepository.isComicCompleted(it.id) }
+                                        BookmarkStatusFilter.NOT_COMPLETED -> searchFiltered.filter { !libraryRepository.isComicCompleted(it.id) }
                                     }
 
                                     val sortedComics = when (sort) {
@@ -151,17 +150,9 @@ class CollectionDetailViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Lazily,
             initialValue = CollectionDetailUiState.Loading
         )
-
-    private suspend fun isComicCompleted(comicId: Long): Boolean {
-        val progress = libraryRepository.getReadingProgress(comicId) ?: return false
-        val chapters = libraryRepository.observeChaptersByComicId(comicId).first()
-        if (chapters.isEmpty()) return false
-        val finalChapter = chapters.maxByOrNull { it.chapterNumber } ?: return false
-        return progress.lastReadChapterId == finalChapter.id && progress.pageIndex >= finalChapter.pageCount - 1
-    }
 
     fun setStatusFilter(filter: BookmarkStatusFilter) {
         statusFilter.value = filter
@@ -238,8 +229,8 @@ class CollectionDetailViewModel(
         }
     }
 
-    suspend fun getCoverFile(comicId: Long): CoverCacheResult =
-        libraryRepository.getCoverFile(comicId)
+    suspend fun getExistingCoverFile(comicId: Long): File? =
+        libraryRepository.getExistingCoverFile(comicId)
 
     suspend fun releaseCoverFile(file: File) =
         libraryRepository.releaseCoverFile(file)

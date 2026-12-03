@@ -15,7 +15,11 @@ sealed interface ComicDetailUiState {
     data class Success(
         val comic: ComicEntity,
         val chapters: List<ChapterEntity>,
-        val progress: ReadingProgressEntity? = null
+        val progress: ReadingProgressEntity? = null,
+        val isCompleted: Boolean = false,
+        val isIndexingChapters: Boolean = false,
+        val indexingError: String? = null,
+        val chapterIssues: List<com.example.kitsune.scanner.ComicScanIssue> = emptyList()
     ) : ComicDetailUiState
 
     data class Error(val message: String) : ComicDetailUiState

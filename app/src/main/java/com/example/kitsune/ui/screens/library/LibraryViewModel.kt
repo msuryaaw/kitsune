@@ -9,6 +9,9 @@ import com.example.kitsune.data.SettingsRepository
 import com.example.kitsune.scanner.ComicsDirectoryDetector
 import com.example.kitsune.scanner.ComicsDirectoryState
 import com.example.kitsune.scanner.LibraryScanResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,22 +21,27 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModel(
     private val libraryRepository: LibraryRepository,
     private val rootFolderPreferences: RootFolderPreferences,
     private val settingsRepository: SettingsRepository,
-    private val comicsDirectoryDetector: ComicsDirectoryDetector
+    private val comicsDirectoryDetector: ComicsDirectoryDetector,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
     private val isRefreshing = MutableStateFlow(false)
     val searchQuery = MutableStateFlow("")
     val sortOption = MutableStateFlow(SortOption.TITLE_ASC)
+    val statusFilter = MutableStateFlow(LibraryStatusFilter.ALL)
     val isBookmarkedOnly = MutableStateFlow(false)
+    val displayMode = MutableStateFlow(LibraryDisplayMode.GRID)
 
     val selectedComicIds = MutableStateFlow<Set<Long>>(emptySet())
     val isSelectionMode = MutableStateFlow(false)
@@ -76,32 +84,55 @@ class LibraryViewModel(
         }
     }
 
+    suspend fun getSelectionBookmarkStates(
+        collections: List<com.example.kitsune.data.entity.BookmarkEntity>
+    ): Map<Long, androidx.compose.ui.state.ToggleableState> {
+        val ids = selectedComicIds.value.toList()
+        if (ids.isEmpty()) return emptyMap()
+        val counts = libraryRepository.getBookmarkMembershipCountsForComics(ids)
+        val total = ids.size
+        return collections.associate { col ->
+            val count = counts[col.id] ?: 0
+            val state = when {
+                count <= 0 -> androidx.compose.ui.state.ToggleableState.Off
+                count >= total -> androidx.compose.ui.state.ToggleableState.On
+                else -> androidx.compose.ui.state.ToggleableState.Indeterminate
+            }
+            col.id to state
+        }
+    }
+
+    suspend fun createBookmarkCollection(name: String): Long =
+        libraryRepository.createBookmarkCollection(name)
+
+    fun applyBookmarkMemberships(
+        addCollectionIds: Set<Long>,
+        removeCollectionIds: Set<Long>
+    ) {
+        val idsToTarget = selectedComicIds.value.toList()
+        if (idsToTarget.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                libraryRepository.updateBookmarkMemberships(
+                    comicIds = idsToTarget,
+                    addCollectionIds = addCollectionIds,
+                    removeCollectionIds = removeCollectionIds
+                )
+            } catch (_: Exception) {} finally {
+                clearSelection()
+            }
+        }
+    }
+
     fun observeAllBookmarkCollections(): Flow<List<com.example.kitsune.data.entity.BookmarkEntity>> =
         libraryRepository.observeAllBookmarkCollections()
 
-    init {
-        viewModelScope.launch {
-            rootFolderPreferences.observeRootUriString()
-                .distinctUntilChanged()
-                .collect { rootUri ->
-                    if (!rootUri.isNullOrBlank()) {
-                        performAutoScan(rootUri)
-                    }
-                }
-        }
+    fun setDisplayMode(mode: LibraryDisplayMode) {
+        displayMode.value = mode
     }
 
-    private suspend fun performAutoScan(rootUri: String) {
-        if (isRefreshing.value) return
-        isRefreshing.value = true
-        try {
-            libraryRepository.ensureComicsDirectory()
-            libraryRepository.syncLibrary(rootUri)
-        } catch (_: Exception) {
-        } finally {
-            isRefreshing.value = false
-        }
-    }
+    // Manual Scan in Settings is the sole trigger for syncLibrary().
+    // LibraryViewModel only observes persisted Room data reactively.
 
     val uiState: StateFlow<LibraryUiState> = rootFolderPreferences
         .observeRootUriString()
@@ -116,102 +147,133 @@ class LibraryViewModel(
                     isRefreshing,
                     searchQuery,
                     sortOption,
+                    statusFilter,
                     isBookmarkedOnly,
                     libraryRepository.observeBookmarkedComicsByRoot(rootUri),
                     selectedComicIds,
-                    isSelectionMode
+                    isSelectionMode,
+                    displayMode
                 ) { flows: Array<Any?> ->
                     @Suppress("UNCHECKED_CAST")
-                    val comics = flows[0] as List<com.example.kitsune.data.entity.ComicEntity>
+                    val allComics = flows[0] as List<com.example.kitsune.data.entity.ComicEntity>
                     val settings = flows[1] as com.example.kitsune.data.entity.SettingsEntity
                     val scanResult = flows[2] as LibraryScanResult?
                     val refreshing = flows[3] as Boolean
                     val query = flows[4] as String
                     val sort = flows[5] as SortOption
-                    val bookmarkedOnly = flows[6] as Boolean
+                    val currentStatusFilter = flows[6] as LibraryStatusFilter
+                    val bookmarkedOnly = flows[7] as Boolean
                     @Suppress("UNCHECKED_CAST")
-                    val bookmarkedComics = flows[7] as List<com.example.kitsune.data.entity.ComicEntity>
+                    val bookmarkedComics = flows[8] as List<com.example.kitsune.data.entity.ComicEntity>
                     val bookmarkedIds = bookmarkedComics.map { it.id }.toSet()
                     @Suppress("UNCHECKED_CAST")
-                    val selIds = flows[8] as Set<Long>
-                    val selMode = flows[9] as Boolean
+                    val selIds = flows[9] as Set<Long>
+                    val selMode = flows[10] as Boolean
+                    val mode = flows[11] as LibraryDisplayMode
 
-                    if (refreshing) {
-                        LibraryUiState.Loading
-                    } else if (comics.isNotEmpty()) {
-                        val trimmedQuery = query.trim()
+                    val comics = allComics
 
-                        // 1. Search Filter
-                        val searchFiltered = if (trimmedQuery.isBlank()) {
-                            comics
-                        } else {
-                            comics.filter { it.title.contains(trimmedQuery, ignoreCase = true) }
-                        }
+                    if (allComics.isNotEmpty()) {
+                        flow<LibraryUiState> {
+                            val trimmedQuery = query.trim()
 
-                        // 2. Bookmark Filter
-                        val bookmarkFiltered = if (bookmarkedOnly) {
-                            searchFiltered.filter { bookmarkedIds.contains(it.id) }
-                        } else {
-                            searchFiltered
-                        }
+                            // 1. Search Filter
+                            val searchFiltered = if (trimmedQuery.isBlank()) {
+                                comics
+                            } else {
+                                comics.filter {
+                                    it.title.contains(trimmedQuery, ignoreCase = true) ||
+                                        (it.author?.contains(trimmedQuery, ignoreCase = true) == true)
+                                }
+                            }
 
-                        // 3. Natural Deterministic Sorting
-                        val finalComics = when (sort) {
-                            SortOption.TITLE_ASC ->
-                                bookmarkFiltered.sortedWith(
-                                    Comparator<com.example.kitsune.data.entity.ComicEntity> { c1, c2 ->
-                                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.title, c2.title)
-                                    }.thenBy { it.relativePath }
-                                )
-                            SortOption.TITLE_DESC ->
-                                bookmarkFiltered.sortedWith(
-                                    Comparator<com.example.kitsune.data.entity.ComicEntity> { c1, c2 ->
-                                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c2.title, c1.title)
-                                    }.thenBy { it.relativePath }
-                                )
-                            SortOption.LAST_READ_DESC ->
-                                bookmarkFiltered.sortedWith(
-                                    compareByDescending<com.example.kitsune.data.entity.ComicEntity> { it.lastReadAt ?: 0L }
-                                        .thenComparing { c1, c2 ->
+                            // 2. Bookmark Filter
+                            val bookmarkFiltered = if (bookmarkedOnly) {
+                                searchFiltered.filter { bookmarkedIds.contains(it.id) }
+                            } else {
+                                searchFiltered
+                            }
+
+                            // 3. Completion Status Filter (K-30)
+                            val statusFiltered = when (currentStatusFilter) {
+                                LibraryStatusFilter.ALL -> bookmarkFiltered
+                                LibraryStatusFilter.COMPLETED ->
+                                    bookmarkFiltered.filter { libraryRepository.isComicCompleted(it.id) }
+                                LibraryStatusFilter.NOT_COMPLETED ->
+                                    bookmarkFiltered.filter { !libraryRepository.isComicCompleted(it.id) }
+                            }
+
+                            // 4. Natural Deterministic Sorting
+                            val finalComics = when (sort) {
+                                SortOption.TITLE_ASC ->
+                                    statusFiltered.sortedWith(
+                                        Comparator<com.example.kitsune.data.entity.ComicEntity> { c1, c2 ->
                                             com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.title, c2.title)
-                                        }
-                                        .thenBy { it.relativePath }
-                                )
-                        }
+                                        }.thenBy { it.relativePath }
+                                    )
+                                SortOption.TITLE_DESC ->
+                                    statusFiltered.sortedWith(
+                                        Comparator<com.example.kitsune.data.entity.ComicEntity> { c1, c2 ->
+                                            com.example.kitsune.scanner.NaturalOrderComparator.compare(c2.title, c1.title)
+                                        }.thenBy { it.relativePath }
+                                    )
+                                SortOption.LAST_READ_DESC ->
+                                    statusFiltered.sortedWith(
+                                        compareByDescending<com.example.kitsune.data.entity.ComicEntity> { it.lastReadAt ?: 0L }
+                                            .thenComparing { c1, c2 ->
+                                                com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.title, c2.title)
+                                            }
+                                            .thenBy { it.relativePath }
+                                    )
+                            }
 
-                        if (finalComics.isNotEmpty()) {
-                            val issuesCount = (scanResult as? LibraryScanResult.Success)?.issues?.size ?: 0
-                            LibraryUiState.Success(
-                                rootUriString = rootUri,
-                                comics = finalComics,
-                                bookmarkedComicIds = bookmarkedIds,
-                                gridColumns = settings.gridColumns.coerceIn(2, 4),
-                                issuesCount = issuesCount,
-                                searchQuery = query,
-                                sortOption = sort,
-                                isBookmarkedOnly = bookmarkedOnly,
-                                selectedComicIds = selIds,
-                                isSelectionMode = selMode
-                            )
-                        } else {
-                            LibraryUiState.SearchNoResults(
-                                rootUriString = rootUri,
-                                bookmarkedComicIds = bookmarkedIds,
-                                searchQuery = query,
-                                gridColumns = settings.gridColumns.coerceIn(2, 4),
-                                sortOption = sort,
-                                isBookmarkedOnly = bookmarkedOnly
-                            )
+                            if (finalComics.isNotEmpty()) {
+                                val issuesCount = (scanResult as? LibraryScanResult.Success)?.issues?.size ?: 0
+                                emit(
+                                    LibraryUiState.Success(
+                                        rootUriString = rootUri,
+                                        comics = finalComics,
+                                        bookmarkedComicIds = bookmarkedIds,
+                                        gridColumns = settings.gridColumns.coerceIn(2, 4),
+                                        issuesCount = issuesCount,
+                                        searchQuery = query,
+                                        sortOption = sort,
+                                        statusFilter = currentStatusFilter,
+                                        isBookmarkedOnly = bookmarkedOnly,
+                                        selectedComicIds = selIds,
+                                        isSelectionMode = selMode,
+                                        displayMode = mode,
+                                        isRefreshing = refreshing
+                                    )
+                                )
+                            } else {
+                                emit(
+                                    LibraryUiState.SearchNoResults(
+                                        rootUriString = rootUri,
+                                        bookmarkedComicIds = bookmarkedIds,
+                                        searchQuery = query,
+                                        gridColumns = settings.gridColumns.coerceIn(2, 4),
+                                        sortOption = sort,
+                                        statusFilter = currentStatusFilter,
+                                        isBookmarkedOnly = bookmarkedOnly,
+                                        displayMode = mode
+                                    )
+                                )
+                            }
                         }
+                    } else if (refreshing) {
+                        flowOf(LibraryUiState.Loading)
                     } else {
-                        mapEmptyComicsState(rootUri, scanResult)
+                        flow {
+                            emit(mapEmptyComicsStateAsync(scanResult))
+                        }
                     }
-                }
+                }.flatMapLatest { it }
                 .catch { throwable ->
                     emit(
                         LibraryUiState.Error(
                             throwable.localizedMessage
-                                ?: "Error memuat daftar komik dari database."
+                                ?: "Failed to load comics from database."
                         )
                     )
                 }
@@ -220,62 +282,48 @@ class LibraryViewModel(
         .catch { throwable ->
             emit(
                 LibraryUiState.Error(
-                    throwable.localizedMessage ?: "Error tidak terduga saat memantau status root."
+                    throwable.localizedMessage ?: "Unexpected error while monitoring storage root."
                 )
             )
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Lazily,
             initialValue = LibraryUiState.Loading
         )
 
-    private fun mapEmptyComicsState(rootUri: String, scanResult: LibraryScanResult?): LibraryUiState {
+    private suspend fun mapEmptyComicsStateAsync(scanResult: LibraryScanResult?): LibraryUiState {
         return when (scanResult) {
             is LibraryScanResult.RootNotConfigured -> LibraryUiState.RootNotConfigured
             is LibraryScanResult.PermissionDenied -> LibraryUiState.PermissionDenied(scanResult.message)
             is LibraryScanResult.ComicsDirectoryNotFound -> LibraryUiState.ComicsDirectoryNotFound
             is LibraryScanResult.EmptyComicsDirectory -> LibraryUiState.EmptyComicsDirectory
-            is LibraryScanResult.Error -> LibraryUiState.Error(scanResult.exception.localizedMessage ?: "Gagal memindai koleksi komik.")
+            is LibraryScanResult.Error -> LibraryUiState.Error(scanResult.exception.localizedMessage ?: "Failed to scan comic library.")
             else -> {
-                when (val dirState = comicsDirectoryDetector.detectComicsDirectory()) {
+                val dirState = withContext(ioDispatcher) {
+                    comicsDirectoryDetector.detectComicsDirectory()
+                }
+                when (dirState) {
                     is ComicsDirectoryState.RootNotConfigured -> LibraryUiState.RootNotConfigured
                     is ComicsDirectoryState.PermissionDenied -> LibraryUiState.PermissionDenied(dirState.message)
                     is ComicsDirectoryState.DirectoryNotFound, is ComicsDirectoryState.NotADirectory -> LibraryUiState.ComicsDirectoryNotFound
                     is ComicsDirectoryState.Empty -> LibraryUiState.EmptyComicsDirectory
                     is ComicsDirectoryState.Ready -> LibraryUiState.NoValidChapters
-                    is ComicsDirectoryState.Error -> LibraryUiState.Error(dirState.exception.localizedMessage ?: "Gagal memeriksa direktori Comics.")
+                    is ComicsDirectoryState.Error -> LibraryUiState.Error(dirState.exception.localizedMessage ?: "Failed to inspect Comics directory.")
                 }
             }
         }
     }
 
     fun refreshLibrary() {
-        viewModelScope.launch {
-            val rootUri = rootFolderPreferences.getRootUriString()
-            if (!rootUri.isNullOrBlank()) {
-                isRefreshing.value = true
-                try {
-                    libraryRepository.ensureComicsDirectory()
-                    libraryRepository.syncLibrary(rootUri)
-                } finally {
-                    isRefreshing.value = false
-                }
-            }
-        }
+        // Manual Scan in Settings is the sole trigger for library synchronization.
     }
 
     fun createComicsDirectory() {
         viewModelScope.launch {
             val rootUri = rootFolderPreferences.getRootUriString()
             if (!rootUri.isNullOrBlank()) {
-                isRefreshing.value = true
-                try {
-                    libraryRepository.ensureComicsDirectory()
-                    libraryRepository.syncLibrary(rootUri)
-                } finally {
-                    isRefreshing.value = false
-                }
+                libraryRepository.ensureComicsDirectory()
             }
         }
     }
@@ -288,12 +336,17 @@ class LibraryViewModel(
         sortOption.value = option
     }
 
+    fun setStatusFilter(filter: LibraryStatusFilter) {
+        statusFilter.value = filter
+    }
+
     fun setBookmarkedFilter(bookmarkedOnly: Boolean) {
         isBookmarkedOnly.value = bookmarkedOnly
     }
 
     fun resetFiltersAndSorting() {
         searchQuery.value = ""
+        statusFilter.value = LibraryStatusFilter.ALL
         isBookmarkedOnly.value = false
         sortOption.value = SortOption.TITLE_ASC
     }
@@ -310,6 +363,10 @@ class LibraryViewModel(
                 libraryRepository.setBookmarked(comicId, !currentIsBookmarked)
             } catch (_: Exception) {}
         }
+    }
+
+    suspend fun getExistingCoverFile(comicId: Long): java.io.File? {
+        return libraryRepository.getExistingCoverFile(comicId)
     }
 
     suspend fun getCoverFile(comicId: Long): com.example.kitsune.data.CoverCacheResult {

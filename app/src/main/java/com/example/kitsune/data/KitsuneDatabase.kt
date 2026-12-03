@@ -5,13 +5,16 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.kitsune.data.dao.BookmarkDao
+import com.example.kitsune.data.dao.CategoryDao
 import com.example.kitsune.data.dao.ChapterDao
 import com.example.kitsune.data.dao.ComicDao
 import com.example.kitsune.data.dao.ReadingProgressDao
 import com.example.kitsune.data.dao.SettingsDao
 import com.example.kitsune.data.entity.BookmarkEntity
+import com.example.kitsune.data.entity.CategoryEntity
 import com.example.kitsune.data.entity.ChapterEntity
 import com.example.kitsune.data.entity.ComicBookmarkCrossRef
+import com.example.kitsune.data.entity.ComicCategoryCrossRef
 import com.example.kitsune.data.entity.ComicEntity
 import com.example.kitsune.data.entity.ReadingProgressEntity
 import com.example.kitsune.data.entity.SettingsEntity
@@ -32,9 +35,11 @@ import com.example.kitsune.data.entity.SettingsEntity
         ReadingProgressEntity::class,
         SettingsEntity::class,
         BookmarkEntity::class,
-        ComicBookmarkCrossRef::class
+        ComicBookmarkCrossRef::class,
+        CategoryEntity::class,
+        ComicCategoryCrossRef::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class KitsuneDatabase : RoomDatabase() {
@@ -43,6 +48,7 @@ abstract class KitsuneDatabase : RoomDatabase() {
     abstract fun readingProgressDao(): ReadingProgressDao
     abstract fun settingsDao(): SettingsDao
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun categoryDao(): CategoryDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -140,6 +146,35 @@ abstract class KitsuneDatabase : RoomDatabase() {
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `app_settings` ADD COLUMN `keepScreenAwake` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `categories` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `displayOrder` INTEGER NOT NULL DEFAULT 0,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `comic_category_cross_ref` (
+                        `categoryId` INTEGER NOT NULL,
+                        `comicId` INTEGER NOT NULL,
+                        PRIMARY KEY(`categoryId`, `comicId`),
+                        FOREIGN KEY(`categoryId`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`comicId`) REFERENCES `comics`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_comic_category_cross_ref_categoryId` ON `comic_category_cross_ref` (`categoryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_comic_category_cross_ref_comicId` ON `comic_category_cross_ref` (`comicId`)")
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.example.kitsune.ui.screens.bookmark
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,19 +12,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOff
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -35,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,12 +45,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.kitsune.data.entity.BookmarkEntity
+import com.example.kitsune.ui.components.KitsuneCountBadge
 import com.example.kitsune.ui.components.KitsuneEmptyState
-import com.example.kitsune.ui.components.KitsuneSectionHeading
+import com.example.kitsune.ui.components.KitsuneScreenHeader
+import com.example.kitsune.ui.theme.CardSizes
 import com.example.kitsune.ui.theme.ComponentShapes
+import com.example.kitsune.ui.theme.ControlSizes
+import com.example.kitsune.ui.theme.IconContainerSizes
+import com.example.kitsune.ui.theme.IconSizes
+import com.example.kitsune.ui.theme.Spacing
 
 /**
  * Root Bookmarks Landing Screen (Task 12.7 / K-36).
@@ -110,6 +118,7 @@ fun BookmarkScreen(
             is BookmarkLandingUiState.Success -> {
                 BookmarkLandingSuccessView(
                     collections = state.collections,
+                    itemCounts = state.itemCounts,
                     viewModel = viewModel,
                     onCollectionClick = onCollectionClick,
                     onCreateCollectionClick = { showCreateDialog = true }
@@ -128,77 +137,37 @@ fun BookmarkScreen(
 @Composable
 private fun BookmarkLandingSuccessView(
     collections: List<BookmarkEntity>,
+    itemCounts: Map<Long, Int>,
     viewModel: BookmarkViewModel,
     onCollectionClick: (Long) -> Unit,
     onCreateCollectionClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var collectionToRename by remember { mutableStateOf<BookmarkEntity?>(null) }
-    var collectionToDelete by remember { mutableStateOf<BookmarkEntity?>(null) }
-
-    collectionToRename?.let { col ->
-        RenameBookmarkCollectionDialog(
-            collection = col,
-            onConfirm = { newName ->
-                viewModel.renameCollection(col.id, newName)
-                collectionToRename = null
-            },
-            onDismiss = { collectionToRename = null }
-        )
-    }
-
-    collectionToDelete?.let { col ->
-        DeleteBookmarkCollectionConfirmationDialog(
-            collection = col,
-            onConfirm = {
-                viewModel.deleteCollection(col.id)
-                collectionToDelete = null
-            },
-            onDismiss = { collectionToDelete = null }
-        )
-    }
-
     Column(modifier = modifier.fillMaxSize()) {
-        KitsuneSectionHeading(
+        KitsuneScreenHeader(
             title = "Bookmarks",
-            modifier = Modifier.padding(bottom = 12.dp),
-            action = {
+            actions = {
                 IconButton(onClick = onCreateCollectionClick) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = "Create Collection"
+                        contentDescription = "Create Collection",
+                        modifier = Modifier.size(IconSizes.large)
                     )
                 }
             }
         )
+        Spacer(modifier = Modifier.height(Spacing.medium))
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
+            verticalArrangement = Arrangement.spacedBy(Spacing.small),
+            contentPadding = PaddingValues(bottom = Spacing.large)
         ) {
-            itemsIndexed(collections, key = { _, col -> col.id }) { index, col ->
+            items(collections, key = { it.id }) { col ->
                 BookmarkCollectionCard(
                     collection = col,
-                    canMoveUp = index > 0,
-                    canMoveDown = index < collections.size - 1,
-                    onClick = { onCollectionClick(col.id) },
-                    onMoveUp = {
-                        val mutable = collections.toMutableList()
-                        val temp = mutable[index]
-                        mutable[index] = mutable[index - 1]
-                        mutable[index - 1] = temp
-                        viewModel.reorderCollections(mutable)
-                    },
-                    onMoveDown = {
-                        val mutable = collections.toMutableList()
-                        val temp = mutable[index]
-                        mutable[index] = mutable[index + 1]
-                        mutable[index + 1] = temp
-                        viewModel.reorderCollections(mutable)
-                    },
-                    onRename = { collectionToRename = col },
-                    onDelete = { collectionToDelete = col }
+                    itemCount = itemCounts[col.id],
+                    onClick = { onCollectionClick(col.id) }
                 )
             }
         }
@@ -208,92 +177,71 @@ private fun BookmarkLandingSuccessView(
 @Composable
 fun BookmarkCollectionCard(
     collection: BookmarkEntity,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
     onClick: () -> Unit,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    itemCount: Int? = null
 ) {
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = ControlSizes.touchTargetMin)
             .clickable(onClick = onClick),
         shape = ComponentShapes.card,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
+            containerColor = MaterialTheme.colorScheme.surface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        border = BorderStroke(ControlSizes.borderWidth, MaterialTheme.colorScheme.outline)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = CardSizes.featuredPadding, vertical = CardSizes.standardPadding),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(Spacing.medium)
             ) {
-                Icon(
-                    imageVector = Icons.Default.BookmarkBorder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = collection.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(IconContainerSizes.medium)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.BookmarkBorder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(IconSizes.medium)
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = collection.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (itemCount != null) {
+                        KitsuneCountBadge(count = itemCount)
+                    }
+                }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onMoveUp,
-                    enabled = canMoveUp
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowUp,
-                        contentDescription = "Move Up"
-                    )
-                }
-
-                IconButton(
-                    onClick = onMoveDown,
-                    enabled = canMoveDown
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Move Down"
-                    )
-                }
-
-                IconButton(onClick = onRename) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Rename Collection"
-                    )
-                }
-
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete Collection",
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
-                    contentDescription = "Open Collection",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                contentDescription = "Open Collection",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(IconSizes.small)
+            )
         }
     }
 }

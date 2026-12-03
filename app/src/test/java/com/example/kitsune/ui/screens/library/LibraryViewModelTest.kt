@@ -136,6 +136,9 @@ class FakeLibraryRepository : LibraryRepository {
     override suspend fun toggleComicInCollection(bookmarkId: Long, comicId: Long) {}
     override suspend fun reorderBookmarkCollections(collectionsInOrder: List<BookmarkEntity>) {}
 
+    val completedComicIds = MutableStateFlow<Set<Long>>(emptySet())
+    override suspend fun isComicCompleted(comicId: Long): Boolean = completedComicIds.value.contains(comicId)
+
     override suspend fun getChapterById(chapterId: Long): ChapterEntity? = null
 
     override fun flushReadingProgress(progress: ReadingProgressEntity) {}
@@ -216,7 +219,7 @@ class LibraryViewModelTest {
 
     @Test
     fun uiState_initiallyRootNotConfigured_whenNoRootSelected() = runTest {
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -234,7 +237,7 @@ class LibraryViewModelTest {
         fakePrefs.setRootUriString(rootUri)
         fakeDetector.detectedState = com.example.kitsune.scanner.ComicsDirectoryState.DirectoryNotFound
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -259,7 +262,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -283,7 +286,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         assertEquals(3, (viewModel.uiState.value as LibraryUiState.Success).gridColumns)
@@ -306,7 +309,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         assertFalse((viewModel.uiState.value as LibraryUiState.Success).comics.first().isBookmarked)
@@ -342,7 +345,7 @@ class LibraryViewModelTest {
         )
         fakePrefs.setRootUriString(rootUri1)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Root 1 active
@@ -366,7 +369,7 @@ class LibraryViewModelTest {
 
     @Test
     fun uiState_initialValueIsLoading() {
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         assertEquals("Initial value before flow observation must be Loading", LibraryUiState.Loading, viewModel.uiState.value)
     }
 
@@ -377,7 +380,7 @@ class LibraryViewModelTest {
         fakeRepo.shouldThrowError = true
         fakeRepo.errorMessage = "Room DB Disk I/O Failure"
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -400,7 +403,7 @@ class LibraryViewModelTest {
         fakeRepo.shouldThrowError = true
         fakeRepo.errorMessage = "Root A I/O Error"
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Root A is in Error state
@@ -424,7 +427,7 @@ class LibraryViewModelTest {
 
     @Test
     fun getCoverFile_delegatesToRepository() = runTest {
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val result = viewModel.getCoverFile(1L)
         assertTrue(result is CoverCacheResult.Unavailable)
     }
@@ -433,7 +436,7 @@ class LibraryViewModelTest {
     fun releaseCoverFile_delegatesToRepository() = runTest {
         val testFile = java.io.File("dummy.jpg")
         fakeRepo.releasedFiles.clear()
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
 
         viewModel.releaseCoverFile(testFile)
         testDispatcher.scheduler.advanceUntilIdle()
@@ -460,7 +463,7 @@ class LibraryViewModelTest {
     fun coverLifecycle_singleCoroutineOwnership_activeReleaseAndCancellationOrder() = runTest {
         val testFile = java.io.File("dummy_ephemeral_1.jpg")
         fakeRepo.releasedFiles.clear()
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
 
         val isExecuting = java.util.concurrent.atomic.AtomicBoolean(false)
         val releaseExecuted = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -498,7 +501,7 @@ class LibraryViewModelTest {
     fun coverLifecycle_cancellationWhileExecuting_runsReleaseOnNonCancellableAndPropagatesCancellation() = runTest {
         val testFile = java.io.File("dummy_ephemeral_2.jpg")
         fakeRepo.releasedFiles.clear()
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
 
         val releaseExecutedOnNonCancellable = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -538,7 +541,7 @@ class LibraryViewModelTest {
         fakePrefs.setRootUriString(rootUri)
         fakeRepo.lastScanResult.value = LibraryScanResult.PermissionDenied("Access revoked")
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -554,7 +557,7 @@ class LibraryViewModelTest {
         fakePrefs.setRootUriString(rootUri)
         fakeRepo.lastScanResult.value = LibraryScanResult.ComicsDirectoryNotFound
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -569,7 +572,7 @@ class LibraryViewModelTest {
         fakePrefs.setRootUriString(rootUri)
         fakeRepo.lastScanResult.value = LibraryScanResult.EmptyComicsDirectory
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -588,7 +591,7 @@ class LibraryViewModelTest {
             childCount = 2
         )
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -612,7 +615,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comicWithChapter2Only))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -625,18 +628,17 @@ class LibraryViewModelTest {
     }
 
     @Test
-    fun refreshLibrary_triggersLibrarySyncOnActiveRoot() = runTest {
+    fun refreshLibrary_doesNotTriggerSyncOutsideSettingsScan() = runTest {
         val rootUri = "content://primary%3AKitsune"
         fakePrefs.setRootUriString(rootUri)
         fakeRepo.syncCalls = 0
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
 
         val initialSyncCalls = fakeRepo.syncCalls
         viewModel.refreshLibrary()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals("refreshLibrary must invoke syncLibrary on repository", initialSyncCalls + 1, fakeRepo.syncCalls)
-        assertEquals(rootUri, fakeRepo.syncRootUri)
+        assertEquals("Library refreshLibrary must not trigger syncLibrary (Settings Scan only)", initialSyncCalls, fakeRepo.syncCalls)
     }
 
     @Test
@@ -653,7 +655,7 @@ class LibraryViewModelTest {
             issues = listOf(scanIssue)
         )
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         val currentState = viewModel.uiState.value
@@ -673,7 +675,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1, comic2))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Initial full collection (2 comics)
@@ -698,7 +700,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Search non-matching query
@@ -726,7 +728,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Set search query "Piece"
@@ -753,7 +755,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comicSpecial))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Raw input "%"
@@ -786,7 +788,7 @@ class LibraryViewModelTest {
         )
 
         fakePrefs.setRootUriString(rootA)
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Set search query "Manga"
@@ -808,7 +810,7 @@ class LibraryViewModelTest {
         val rootUri = "content://primary%3AKitsune"
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         viewModel.onSearchQueryChanged("Piece")
@@ -909,7 +911,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1, comic2, comic3))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         viewModel.setSortOption(SortOption.TITLE_ASC)
@@ -934,7 +936,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1, comic2, comic3))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         viewModel.setSortOption(SortOption.TITLE_DESC)
@@ -959,7 +961,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1, comic2, comic3))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         viewModel.setSortOption(SortOption.LAST_READ_DESC)
@@ -982,7 +984,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1, comic2))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         viewModel.setBookmarkedFilter(true)
@@ -1006,7 +1008,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1, comic2, comic3, comic4))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Apply Search "Piece" + Bookmark Only + Sort LAST_READ_DESC
@@ -1040,7 +1042,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comicA, comicB))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // TITLE_ASC: Identical titles tie-break by relativePath ("Comics/A_Path" before "Comics/B_Path")
@@ -1072,7 +1074,7 @@ class LibraryViewModelTest {
         )
 
         fakePrefs.setRootUriString(rootA)
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Activate bookmark filter and LAST_READ_DESC sort
@@ -1102,7 +1104,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
 
         val stateEmissions = mutableListOf<LibraryUiState>()
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect { stateEmissions.add(it) } }
@@ -1134,7 +1136,7 @@ class LibraryViewModelTest {
         fakeRepo.comicsByRoot.value = mapOf(rootUri to listOf(comic1))
         fakePrefs.setRootUriString(rootUri)
 
-        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector)
+        viewModel = LibraryViewModel(fakeRepo, fakePrefs, fakeSettingsRepo, fakeDetector, testDispatcher)
         val collectJob = launch(testDispatcher) { viewModel.uiState.collect() }
 
         // Activate bookmark filter -> 0 matches -> SearchNoResults

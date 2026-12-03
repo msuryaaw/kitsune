@@ -100,4 +100,17 @@ interface BookmarkDao {
         ORDER BY c.title COLLATE NOCASE ASC
     """)
     fun observeAllBookmarkedComicsByRoot(rootUri: String): Flow<List<ComicEntity>>
+
+    @Query("""
+        SELECT bookmarkId, COUNT(DISTINCT comicId) AS memberCount
+        FROM comic_bookmark_cross_ref
+        WHERE comicId IN (:comicIds)
+        GROUP BY bookmarkId
+    """)
+    suspend fun getMembershipCountsForComics(comicIds: List<Long>): List<BookmarkMembershipCount>
 }
+
+data class BookmarkMembershipCount(
+    val bookmarkId: Long,
+    val memberCount: Int
+)

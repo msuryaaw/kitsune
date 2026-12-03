@@ -128,6 +128,53 @@ interface LibraryRepository {
     suspend fun toggleComicInCollection(bookmarkId: Long, comicId: Long)
 
     /**
+     * Returns a map of `bookmarkId -> count of comics in [comicIds] that belong to that collection`.
+     */
+    suspend fun getBookmarkMembershipCountsForComics(comicIds: List<Long>): Map<Long, Int> = emptyMap()
+
+    /**
+     * Atomically applies multi-select bookmark membership diffs for [comicIds].
+     */
+    suspend fun updateBookmarkMemberships(
+        comicIds: List<Long>,
+        addCollectionIds: Set<Long>,
+        removeCollectionIds: Set<Long>
+    ) {}
+
+    /**
+     * K-30: Determines whether [comicId] is completed based on actual reading progress
+     * reaching the last page of the final valid chapter in natural order.
+     */
+    suspend fun isComicCompleted(comicId: Long): Boolean
+
+    companion object {
+        /**
+         * Pure K-30 completion check shared across screens.
+         */
+        fun isComicCompleted(
+            chapters: List<ChapterEntity>,
+            progress: ReadingProgressEntity?
+        ): Boolean {
+            if (progress == null) return false
+            val validChapters = chapters
+                .filter { it.isValid }
+                .sortedWith(
+                    Comparator<ChapterEntity> { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.displayName, c2.displayName)
+                    }.thenComparator { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
+                    }
+                )
+            val finalChapter = validChapters.lastOrNull() ?: return false
+            if (finalChapter.pageCount <= 0) return false
+            val matchesFinalChapter = progress.lastReadChapterId == finalChapter.id ||
+                (progress.lastReadChapterId == null && progress.chapterRelativePath == finalChapter.relativePath) ||
+                (progress.lastReadChapterId == null && progress.chapterRelativePath.isBlank() && progress.lastReadChapterNumber == finalChapter.chapterNumber)
+            return matchesFinalChapter && progress.pageIndex >= finalChapter.pageCount - 1
+        }
+    }
+
+    /**
      * Extracts the single cover image byte payload from Chapter 1.cbz for [comicId].
      */
     suspend fun fetchCover(comicId: Long): CoverResult
@@ -163,8 +210,33 @@ interface LibraryRepository {
     suspend fun openCbzArchive(chapterId: Long): com.example.kitsune.reader.CbzArchiveResult
 
     /**
+     * Read-only lookup for an already-generated `cover.jpg` without opening CBZ or SAF.
+     */
+    suspend fun getExistingCoverFile(comicId: Long): java.io.File? = null
+
+    /**
+     * Stage B lazy CBZ discovery & chapter cataloging for a single comic opened in Comic Detail.
+     */
+    suspend fun indexComicChapters(comicId: Long): ComicIndexingResult = ComicIndexingResult.Success(0, emptyList())
+
+    /**
      * Ensures that the `Comics` subfolder exists inside the root directory, creating it if needed.
      */
     suspend fun ensureComicsDirectory(): com.example.kitsune.storage.StorageResult<com.example.kitsune.storage.StorageEntry>
+}
+
+/**
+ * Result of Stage B lazy chapter indexing for a single comic.
+ */
+sealed class ComicIndexingResult {
+    data class Success(
+        val validChapterCount: Int,
+        val issues: List<com.example.kitsune.scanner.ComicScanIssue>
+    ) : ComicIndexingResult()
+    object ComicNotFound : ComicIndexingResult()
+    object RootNotConfigured : ComicIndexingResult()
+    object ComicDirectoryNotFound : ComicIndexingResult()
+    data class PermissionDenied(val message: String) : ComicIndexingResult()
+    data class Error(val reason: String) : ComicIndexingResult()
 }
 

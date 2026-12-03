@@ -4,17 +4,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.kitsune.data.ChapterAvailabilityResult
+import com.example.kitsune.data.ComicIndexingResult
 import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.LibraryRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -30,29 +33,93 @@ class ComicDetailViewModel(
     private val eventChannel = Channel<ComicDetailEvent>(Channel.BUFFERED)
     val eventFlow: Flow<ComicDetailEvent> = eventChannel.receiveAsFlow()
 
+    private val isIndexingChapters = MutableStateFlow(false)
+    private val indexingError = MutableStateFlow<String?>(null)
+    private val chapterIssues = MutableStateFlow<List<com.example.kitsune.scanner.ComicScanIssue>>(emptyList())
+
+    init {
+        triggerChapterIndexing()
+    }
+
+    fun triggerChapterIndexing() {
+        if (isIndexingChapters.value) return
+        viewModelScope.launch {
+            isIndexingChapters.value = true
+            indexingError.value = null
+            try {
+                when (val result = libraryRepository.indexComicChapters(comicId)) {
+                    is ComicIndexingResult.Success -> {
+                        chapterIssues.value = result.issues
+                    }
+                    is ComicIndexingResult.ComicNotFound -> {
+                        indexingError.value = "Comic not found."
+                    }
+                    is ComicIndexingResult.RootNotConfigured -> {
+                        indexingError.value = "Storage root folder not configured."
+                    }
+                    is ComicIndexingResult.ComicDirectoryNotFound -> {
+                        indexingError.value = "Comic folder not found on storage."
+                    }
+                    is ComicIndexingResult.PermissionDenied -> {
+                        indexingError.value = result.message
+                    }
+                    is ComicIndexingResult.Error -> {
+                        indexingError.value = result.reason
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                indexingError.value = e.localizedMessage ?: "Failed to index chapters."
+            } finally {
+                isIndexingChapters.value = false
+            }
+        }
+    }
+
     val uiState: StateFlow<ComicDetailUiState> = libraryRepository
         .observeComicById(comicId)
         .flatMapLatest { comic ->
             if (comic == null) {
                 flowOf(ComicDetailUiState.ComicNotFound)
             } else {
-                libraryRepository.observeChaptersByComicId(comicId)
-                    .flatMapLatest { chapters ->
-                        flow<ComicDetailUiState> {
-                            if (chapters.isEmpty()) {
-                                emit(ComicDetailUiState.EmptyChapters)
-                            } else {
-                                val progress = libraryRepository.getReadingProgress(comicId)
-                                emit(
-                                    ComicDetailUiState.Success(
-                                        comic = comic,
-                                        chapters = chapters,
-                                        progress = progress
-                                    )
-                                )
-                            }
+                combine(
+                    libraryRepository.observeChaptersByComicId(comicId),
+                    isIndexingChapters,
+                    indexingError,
+                    chapterIssues
+                ) { chapters, indexing, error, issues ->
+                    val sortedChapters = chapters.sortedWith(
+                        Comparator<com.example.kitsune.data.entity.ChapterEntity> { c1, c2 ->
+                            com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.displayName, c2.displayName)
+                        }.thenComparator { c1, c2 ->
+                            com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
                         }
+                    )
+                    if (sortedChapters.isEmpty() && !indexing && error == null && issues.isEmpty()) {
+                        ComicDetailUiState.Success(
+                            comic = comic,
+                            chapters = emptyList(),
+                            progress = libraryRepository.getReadingProgress(comicId),
+                            isCompleted = false,
+                            isIndexingChapters = false,
+                            indexingError = null,
+                            chapterIssues = emptyList()
+                        )
+                    } else {
+                        val progress = libraryRepository.getReadingProgress(comicId)
+                        val completed = LibraryRepository.isComicCompleted(sortedChapters, progress)
+                        ComicDetailUiState.Success(
+                            comic = comic,
+                            chapters = sortedChapters,
+                            progress = progress,
+                            isCompleted = completed,
+                            isIndexingChapters = indexing,
+                            indexingError = error,
+                            chapterIssues = issues
+                        )
                     }
+                }
             }
         }
         .catch { throwable ->
@@ -68,20 +135,32 @@ class ComicDetailViewModel(
             initialValue = ComicDetailUiState.Loading
         )
 
-    fun toggleBookmark() {
-        val currentState = uiState.value
-        if (currentState is ComicDetailUiState.Success) {
-            val comic = currentState.comic
-            viewModelScope.launch {
-                try {
-                    libraryRepository.setBookmarked(comic.id, !comic.isBookmarked)
-                } catch (_: Exception) {}
+    fun observeAllBookmarkCollections(): Flow<List<com.example.kitsune.data.entity.BookmarkEntity>> =
+        libraryRepository.observeAllBookmarkCollections()
+
+    suspend fun createBookmarkCollection(name: String): Long =
+        libraryRepository.createBookmarkCollection(name)
+
+    fun applyBookmarkMemberships(
+        addCollectionIds: Set<Long>,
+        removeCollectionIds: Set<Long>
+    ) {
+        viewModelScope.launch {
+            try {
+                libraryRepository.updateBookmarkMemberships(
+                    comicIds = listOf(comicId),
+                    addCollectionIds = addCollectionIds,
+                    removeCollectionIds = removeCollectionIds
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                eventChannel.send(
+                    ComicDetailEvent.ShowFeedback("Failed to update bookmarks: ${e.localizedMessage}")
+                )
             }
         }
     }
-
-    fun observeAllBookmarkCollections(): Flow<List<com.example.kitsune.data.entity.BookmarkEntity>> =
-        libraryRepository.observeAllBookmarkCollections()
 
     fun observeCollectionsForComic(): Flow<List<com.example.kitsune.data.entity.BookmarkEntity>> =
         libraryRepository.observeCollectionsForComic(comicId)
@@ -149,6 +228,10 @@ class ComicDetailViewModel(
                 )
             }
         }
+    }
+
+    suspend fun getExistingCoverFile(comicId: Long): File? {
+        return libraryRepository.getExistingCoverFile(comicId)
     }
 
     suspend fun getCoverFile(comicId: Long): CoverCacheResult {

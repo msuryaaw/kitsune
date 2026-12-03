@@ -3,6 +3,7 @@ package com.example.kitsune.ui.screens.library
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,41 +19,55 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,6 +96,8 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.entity.ComicEntity
+import com.example.kitsune.ui.components.KitsuneDisplayAndSortingSheet
+import com.example.kitsune.ui.components.KitsuneSegmentedControl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -113,6 +130,7 @@ sealed interface CoverUiState {
     object Error : CoverUiState
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
@@ -122,6 +140,28 @@ fun LibraryScreen(
     onBackClick: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var showDisplaySheet by remember { mutableStateOf(false) }
+
+    if (showDisplaySheet) {
+        val (sortOpt, bookmarkedOnly, gridCols, dispMode) = when (val s = uiState) {
+            is LibraryUiState.Success -> Quadruple(s.sortOption, s.isBookmarkedOnly, s.gridColumns, s.displayMode)
+            is LibraryUiState.SearchNoResults -> Quadruple(s.sortOption, s.isBookmarkedOnly, s.gridColumns, s.displayMode)
+            else -> Quadruple(SortOption.TITLE_ASC, false, 3, LibraryDisplayMode.GRID)
+        }
+        KitsuneDisplayAndSortingSheet(
+            gridColumns = gridCols,
+            onGridColumnsChange = { viewModel.setGridColumns(it) },
+            sortOptions = SortOption.entries.map { it to it.displayName },
+            selectedSort = sortOpt,
+            onSortOptionChange = { viewModel.setSortOption(it) },
+            displayMode = dispMode,
+            onDisplayModeChange = { viewModel.setDisplayMode(it) },
+            isBookmarkedOnly = bookmarkedOnly,
+            onBookmarkedFilterChange = { viewModel.setBookmarkedFilter(it) },
+            onResetClick = { viewModel.resetFiltersAndSorting() },
+            onDismiss = { showDisplaySheet = false }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -133,9 +173,21 @@ fun LibraryScreen(
             ),
     ) {
         if (onBackClick != null) {
+            val itemCount = (uiState as? LibraryUiState.Success)?.comics?.size
             com.example.kitsune.ui.components.KitsuneBackToolbar(
                 title = "Library",
-                onBack = onBackClick
+                onBack = onBackClick,
+                badgeCount = itemCount,
+                actions = {
+                    if (uiState is LibraryUiState.Success || uiState is LibraryUiState.SearchNoResults) {
+                        IconButton(onClick = { showDisplaySheet = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Display and Filter Options"
+                            )
+                        }
+                    }
+                }
             )
         }
         Box(
@@ -189,20 +241,25 @@ fun LibraryScreen(
                     issuesCount = state.issuesCount,
                     searchQuery = state.searchQuery,
                     sortOption = state.sortOption,
+                    statusFilter = state.statusFilter,
                     isBookmarkedOnly = state.isBookmarkedOnly,
                     selectedComicIds = state.selectedComicIds,
                     isSelectionMode = state.isSelectionMode,
+                    displayMode = state.displayMode,
+                    isRefreshing = state.isRefreshing,
                     viewModel = viewModel,
                     onComicClick = onComicClick,
-                    onGridColumnsChange = { columns -> viewModel.setGridColumns(columns) },
+                    onOpenDisplaySheet = { showDisplaySheet = true }
                 )
             }
             is LibraryUiState.SearchNoResults -> {
                 SearchNoResultsView(
                     searchQuery = state.searchQuery,
                     sortOption = state.sortOption,
+                    statusFilter = state.statusFilter,
                     isBookmarkedOnly = state.isBookmarkedOnly,
                     viewModel = viewModel,
+                    onOpenDisplaySheet = { showDisplaySheet = true },
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -471,26 +528,41 @@ private fun LibrarySuccessView(
     issuesCount: Int,
     searchQuery: String,
     sortOption: SortOption,
+    statusFilter: LibraryStatusFilter,
     isBookmarkedOnly: Boolean,
     selectedComicIds: Set<Long>,
     isSelectionMode: Boolean,
+    displayMode: LibraryDisplayMode,
+    isRefreshing: Boolean,
     viewModel: LibraryViewModel,
     onComicClick: (Long) -> Unit,
-    onGridColumnsChange: (Int) -> Unit,
+    onOpenDisplaySheet: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showAddToCollectionDialog by remember { mutableStateOf(false) }
 
     if (showAddToCollectionDialog) {
         val collections by viewModel.observeAllBookmarkCollections().collectAsStateWithLifecycle(initialValue = emptyList())
-        AddToBookmarkCollectionDialog(
-            collections = collections,
-            onCollectionSelect = { colId ->
-                viewModel.bulkAddToCollection(colId)
-                showAddToCollectionDialog = false
-            },
-            onDismiss = { showAddToCollectionDialog = false }
-        )
+        val initialStates by produceState<Map<Long, androidx.compose.ui.state.ToggleableState>?>(
+            initialValue = null,
+            key1 = selectedComicIds,
+            key2 = collections
+        ) {
+            value = viewModel.getSelectionBookmarkStates(collections)
+        }
+        val resolvedInitialStates = initialStates
+        if (resolvedInitialStates != null) {
+            com.example.kitsune.ui.components.KitsuneBookmarkPickerDialog(
+                collections = collections,
+                initialStates = resolvedInitialStates,
+                onCreateCollection = { name -> viewModel.createBookmarkCollection(name) },
+                onSave = { addIds, removeIds ->
+                    viewModel.applyBookmarkMemberships(addIds, removeIds)
+                    showAddToCollectionDialog = false
+                },
+                onDismiss = { showAddToCollectionDialog = false }
+            )
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -510,14 +582,16 @@ private fun LibrarySuccessView(
                 searchQuery = searchQuery,
                 onSearchQueryChange = { viewModel.onSearchQueryChanged(it) }
             )
-            FilterAndSortControlBar(
+            LibraryStatusFilterRow(
+                statusFilter = statusFilter,
+                onStatusFilterSelect = { viewModel.setStatusFilter(it) }
+            )
+            ActiveFilterSummaryBar(
                 sortOption = sortOption,
+                statusFilter = statusFilter,
                 isBookmarkedOnly = isBookmarkedOnly,
                 searchQuery = searchQuery,
-                gridColumns = gridColumns,
-                onSortOptionChange = { viewModel.setSortOption(it) },
-                onBookmarkedFilterChange = { viewModel.setBookmarkedFilter(it) },
-                onGridColumnsChange = onGridColumnsChange,
+                onOpenDisplaySheet = onOpenDisplaySheet,
                 onResetClick = { viewModel.resetFiltersAndSorting() }
             )
         }
@@ -543,26 +617,128 @@ private fun LibrarySuccessView(
             }
         }
         Spacer(modifier = Modifier.height(2.dp))
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.small),
-            verticalArrangement = Arrangement.spacedBy(Spacing.small),
-            contentPadding = PaddingValues(bottom = Spacing.large),
+        if (displayMode == LibraryDisplayMode.LIST) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(Spacing.small),
+                contentPadding = PaddingValues(bottom = Spacing.large)
+            ) {
+                items(
+                    items = comics,
+                    key = { it.id }
+                ) { comic ->
+                    ComicListItemCard(
+                        comic = comic,
+                        isBookmarked = bookmarkedComicIds.contains(comic.id),
+                        isSelected = selectedComicIds.contains(comic.id),
+                        isSelectionMode = isSelectionMode,
+                        viewModel = viewModel,
+                        onClick = { onComicClick(comic.id) }
+                    )
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(gridColumns.coerceIn(2, 4)),
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.small),
+                verticalArrangement = Arrangement.spacedBy(Spacing.small),
+                contentPadding = PaddingValues(bottom = Spacing.large),
+            ) {
+                items(
+                    items = comics,
+                    key = { it.id },
+                ) { comic ->
+                    ComicGridItemCard(
+                        comic = comic,
+                        isBookmarked = bookmarkedComicIds.contains(comic.id),
+                        isSelected = selectedComicIds.contains(comic.id),
+                        isSelectionMode = isSelectionMode,
+                        viewModel = viewModel,
+                        onClick = { onComicClick(comic.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryStatusFilterRow(
+    statusFilter: LibraryStatusFilter,
+    onStatusFilterSelect: (LibraryStatusFilter) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = Spacing.small),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LibraryStatusFilter.entries.forEach { filter ->
+            FilterChip(
+                selected = statusFilter == filter,
+                onClick = { onStatusFilterSelect(filter) },
+                shape = ComponentShapes.chip,
+                modifier = Modifier.weight(1f),
+                label = {
+                    Text(
+                        text = filter.displayName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveFilterSummaryBar(
+    sortOption: SortOption,
+    statusFilter: LibraryStatusFilter,
+    isBookmarkedOnly: Boolean,
+    searchQuery: String,
+    onOpenDisplaySheet: () -> Unit,
+    onResetClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasActiveFilter = searchQuery.isNotBlank() ||
+        isBookmarkedOnly ||
+        sortOption != SortOption.TITLE_ASC ||
+        statusFilter != LibraryStatusFilter.ALL
+    if (!hasActiveFilter) return
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = Spacing.small),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
         ) {
-            items(
-                items = comics,
-                key = { it.id },
-            ) { comic ->
-                ComicGridItemCard(
-                    comic = comic,
-                    isBookmarked = bookmarkedComicIds.contains(comic.id),
-                    isSelected = selectedComicIds.contains(comic.id),
-                    isSelectionMode = isSelectionMode,
-                    viewModel = viewModel,
-                    onClick = { onComicClick(comic.id) },
+            if (isBookmarkedOnly) {
+                FilterChip(
+                    selected = true,
+                    onClick = onOpenDisplaySheet,
+                    shape = ComponentShapes.chip,
+                    label = { Text("Bookmarked") }
                 )
             }
+        }
+        IconButton(onClick = onResetClick) {
+            Icon(
+                imageVector = Icons.Default.RestartAlt,
+                contentDescription = "Reset Filter & Sorting",
+                tint = MaterialTheme.colorScheme.primary
+            )
         }
     }
 }
@@ -654,8 +830,10 @@ private fun LibrarySearchBar(
 private fun SearchNoResultsView(
     searchQuery: String,
     sortOption: SortOption,
+    statusFilter: LibraryStatusFilter,
     isBookmarkedOnly: Boolean,
     viewModel: LibraryViewModel,
+    onOpenDisplaySheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -666,14 +844,16 @@ private fun SearchNoResultsView(
             searchQuery = searchQuery,
             onSearchQueryChange = { viewModel.onSearchQueryChanged(it) }
         )
-        FilterAndSortControlBar(
+        LibraryStatusFilterRow(
+            statusFilter = statusFilter,
+            onStatusFilterSelect = { viewModel.setStatusFilter(it) }
+        )
+        ActiveFilterSummaryBar(
             sortOption = sortOption,
+            statusFilter = statusFilter,
             isBookmarkedOnly = isBookmarkedOnly,
             searchQuery = searchQuery,
-            gridColumns = 3,
-            onSortOptionChange = { viewModel.setSortOption(it) },
-            onBookmarkedFilterChange = { viewModel.setBookmarkedFilter(it) },
-            onGridColumnsChange = { viewModel.setGridColumns(it) },
+            onOpenDisplaySheet = onOpenDisplaySheet,
             onResetClick = { viewModel.resetFiltersAndSorting() }
         )
         Spacer(modifier = Modifier.height(Spacing.extraLarge))
@@ -695,7 +875,7 @@ private fun SearchNoResultsView(
                 "No comics found matching current filter."
             },
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.outline
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(Spacing.large))
         Button(onClick = { viewModel.resetFiltersAndSorting() }) {
@@ -782,12 +962,7 @@ private fun ComicCoverImage(
     ) {
         var acquiredFile: File? = null
         try {
-            val cacheResult = viewModel.getCoverFile(comic.id)
-            val file = when (cacheResult) {
-                is CoverCacheResult.Hit -> cacheResult.file
-                is CoverCacheResult.Success -> cacheResult.file
-                else -> null
-            }
+            val file = viewModel.getExistingCoverFile(comic.id)
 
             if (file == null || !file.isFile || !file.exists()) {
                 value = CoverUiState.Unavailable
@@ -956,43 +1131,140 @@ private fun SelectionActionBar(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         )
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = Spacing.medium, vertical = Spacing.small),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(Spacing.extraSmall)
         ) {
-            Text(
-                text = "$selectedCount / $allCount Selected",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onSelectAll) {
-                    Text("Select All")
+                Text(
+                    text = "$selectedCount / $allCount Selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onSelectAll) {
+                        Text("Select All")
+                    }
+                    IconButton(onClick = onClear) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear Selection",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
-                Button(
-                    onClick = onAddToCollection,
-                    enabled = selectedCount > 0
-                ) {
-                    Text("Add to Collection")
-                }
-                IconButton(onClick = onClear) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear Selection",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
+            }
+            Button(
+                onClick = onAddToCollection,
+                enabled = selectedCount > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = com.example.kitsune.ui.theme.ButtonSizes.defaultHeight)
+            ) {
+                Text(
+                    text = "Add to Bookmark",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ComicListItemCard(
+    comic: ComicEntity,
+    isBookmarked: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
+    viewModel: LibraryViewModel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode) {
+                        viewModel.toggleComicSelection(comic.id)
+                    } else {
+                        onClick()
+                    }
+                },
+                onLongClick = {
+                    viewModel.toggleComicSelection(comic.id)
+                }
+            ),
+        shape = ComponentShapes.card,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.medium),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.medium)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .aspectRatio(0.70f)
+            ) {
+                ComicCoverImage(
+                    comic = comic,
+                    isBookmarked = isBookmarked,
+                    viewModel = viewModel
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = comic.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = listOfNotNull(comic.author, comic.type).joinToString(" · ")
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D
+)
 
 @Composable
 private fun AddToBookmarkCollectionDialog(

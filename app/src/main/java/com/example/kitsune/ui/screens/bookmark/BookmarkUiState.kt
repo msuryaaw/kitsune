@@ -27,7 +27,8 @@ sealed interface BookmarkLandingUiState {
     data class PermissionDenied(val message: String) : BookmarkLandingUiState
     object EmptyNoCollections : BookmarkLandingUiState
     data class Success(
-        val collections: List<BookmarkEntity>
+        val collections: List<BookmarkEntity>,
+        val itemCounts: Map<Long, Int> = emptyMap()
     ) : BookmarkLandingUiState
     data class Error(val message: String) : BookmarkLandingUiState
 

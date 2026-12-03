@@ -139,6 +139,11 @@ class FakeBookmarkLibraryRepository : LibraryRepository {
     override suspend fun reorderBookmarkCollections(collectionsInOrder: List<BookmarkEntity>) {
         collectionsFlow.value = collectionsInOrder
     }
+    override suspend fun isComicCompleted(comicId: Long): Boolean =
+        LibraryRepository.isComicCompleted(
+            chaptersByComicId[comicId] ?: emptyList(),
+            readingProgressByComicId[comicId]
+        )
 }
 
 class FakeBookmarkRootPrefs(initialRoot: String? = null) : RootFolderPreferences {

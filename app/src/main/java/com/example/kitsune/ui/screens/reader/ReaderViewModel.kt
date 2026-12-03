@@ -46,6 +46,7 @@ class ReaderViewModel(
     private val timestampGenerator = MonotonicTimestampGenerator()
     private val latestProgressSnapshot = AtomicReference<ReadingProgressEntity?>(null)
     private var progressSaveJob: Job? = null
+    private var preloadJob: Job? = null
     private var requestGeneration = 0
 
     private val isTransitioningChapter = AtomicBoolean(false)
@@ -129,7 +130,9 @@ class ReaderViewModel(
                                     val validChapters = rawChapters.filter { it.isValid }.sortedWith(
                                         Comparator<ChapterEntity> { ch1, ch2 ->
                                             com.example.kitsune.scanner.NaturalOrderComparator.compare(ch1.displayName, ch2.displayName)
-                                        }.thenBy { it.chapterNumber }
+                                        }.thenComparator { ch1, ch2 ->
+                                            com.example.kitsune.scanner.NaturalOrderComparator.compare(ch1.relativePath, ch2.relativePath)
+                                        }
                                     )
 
                                     val chIndex = validChapters.indexOfFirst { it.id == targetChapterId }
@@ -244,6 +247,32 @@ class ReaderViewModel(
     suspend fun decodePage(pageIndex: Int, targetWidth: Int, targetHeight: Int): PageDecodeResult {
         val decoder = activeDecoder ?: return PageDecodeResult.ArchiveClosed
         return decoder.decodePage(pageIndex, targetWidth, targetHeight)
+    }
+
+    /**
+     * Bounded neighbor preload (±1 page) for Single Page mode.
+     * Cancels any superseded preload job immediately.
+     */
+    fun preloadAdjacentPages(currentPageIndex: Int, targetWidth: Int, targetHeight: Int) {
+        val decoder = activeDecoder ?: return
+        val totalPages = decoder.pageIndex.totalPages
+        if (totalPages <= 1) return
+
+        preloadJob?.cancel()
+        preloadJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val neighbors = listOf(currentPageIndex + 1, currentPageIndex - 1)
+                .filter { it in 0 until totalPages }
+            for (neighborIndex in neighbors) {
+                if (activeDecoder !== decoder) break
+                try {
+                    decoder.decodePage(neighborIndex, targetWidth, targetHeight)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Best-effort preload; failures are handled on active page request
+                }
+            }
+        }
     }
 
     fun setReaderMode(mode: String) {
@@ -416,6 +445,7 @@ class ReaderViewModel(
     override fun onCleared() {
         super.onCleared()
         progressSaveJob?.cancel()
+        preloadJob?.cancel()
         latestProgressSnapshot.get()?.let { snapshot ->
             libraryRepository.flushReadingProgress(snapshot)
         }

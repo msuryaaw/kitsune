@@ -83,7 +83,8 @@ object NaturalOrderComparator : Comparator<String> {
 
 /**
  * Comparator specialized for [DiscoveredChapter].
- * Compares by [DiscoveredChapter.chapterNumber] ascending, then ties broken by [NaturalOrderComparator] on fileName.
+ * Uses [NaturalOrderComparator] on [DiscoveredChapter.fileName] as the primary sort key,
+ * with [DiscoveredChapter.relativePath] as deterministic tie-breaker.
  */
 object ChapterNaturalComparator : Comparator<DiscoveredChapter> {
     override fun compare(c1: DiscoveredChapter?, c2: DiscoveredChapter?): Int {
@@ -91,11 +92,11 @@ object ChapterNaturalComparator : Comparator<DiscoveredChapter> {
         if (c1 == null) return -1
         if (c2 == null) return 1
 
-        val numberComparison = c1.chapterNumber.compareTo(c2.chapterNumber)
-        if (numberComparison != 0) {
-            return numberComparison
+        val fileNameComparison = NaturalOrderComparator.compare(c1.fileName, c2.fileName)
+        if (fileNameComparison != 0) {
+            return fileNameComparison
         }
 
-        return NaturalOrderComparator.compare(c1.fileName, c2.fileName)
+        return NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
     }
 }

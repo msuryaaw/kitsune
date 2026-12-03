@@ -99,6 +99,7 @@ class FakeReaderLibraryRepository : LibraryRepository {
     override suspend fun removeComicsFromCollection(bookmarkId: Long, comicIds: List<Long>) {}
     override suspend fun toggleComicInCollection(bookmarkId: Long, comicId: Long) {}
     override suspend fun reorderBookmarkCollections(collectionsInOrder: List<BookmarkEntity>) {}
+    override suspend fun isComicCompleted(comicId: Long): Boolean = false
 }
 
 class FakeReaderSettingsRepository(initialSettings: SettingsEntity = SettingsEntity()) : SettingsRepository {

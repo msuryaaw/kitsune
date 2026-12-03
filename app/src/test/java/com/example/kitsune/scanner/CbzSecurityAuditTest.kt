@@ -59,8 +59,8 @@ class CbzSecurityAuditTest {
     }
 
     @Test
-    fun cbzSecurity_maxPagesPerChapterLimit500_enforcedForImageEntries() {
-        // Create ZIP with 505 valid image entries
+    fun cbzSecurity_unlimitedPagesPerChapter_allows505Pages() {
+        // Create ZIP with 505 valid image entries — no artificial 500-page hard cap
         val imageEntries = (1..505).map { i ->
             "image_${i.toString().padStart(3, '0')}.jpg" to "img_bytes".toByteArray()
         }.toTypedArray()
@@ -68,15 +68,14 @@ class CbzSecurityAuditTest {
         val zipBytes = createZipBytes(*imageEntries)
 
         val gateway = FakeStorageGateway(rootConfigured = true, permissionGranted = true)
-        val cbzPath = "Comics/Test/TooManyPages.cbz"
+        val cbzPath = "Comics/Test/LargeChapter505.cbz"
         gateway.addFile(cbzPath, zipBytes)
 
         val cataloger = DefaultCbzCataloger(gateway)
         val result = cataloger.catalogArchive(cbzPath)
 
-        assertTrue("Chapter exceeding 500 pages MUST return LimitExceeded", result is CbzCatalogResult.LimitExceeded)
-        val limit = result as CbzCatalogResult.LimitExceeded
-        assertTrue("Reason must mention 500 page limit", limit.reason.contains("500"))
+        assertTrue("Chapter with 505 pages MUST succeed without page-count cap", result is CbzCatalogResult.Success)
+        assertEquals(505, (result as CbzCatalogResult.Success).pages.size)
     }
 
     @Test
@@ -241,6 +240,7 @@ class CbzSecurityAuditTest {
         gateway.addFile("Comics/Test/Exact501.cbz", zip501)
 
         val res501 = cataloger.catalogArchive("Comics/Test/Exact501.cbz")
-        assertTrue("501 pages MUST return LimitExceeded", res501 is CbzCatalogResult.LimitExceeded)
+        assertTrue("501 pages MUST succeed", res501 is CbzCatalogResult.Success)
+        assertEquals(501, (res501 as CbzCatalogResult.Success).pages.size)
     }
 }

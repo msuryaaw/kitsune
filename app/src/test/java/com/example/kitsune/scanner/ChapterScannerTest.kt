@@ -60,25 +60,27 @@ class ChapterScannerTest {
         assertTrue(result is ChapterDiscoveryResult.Success)
         val success = result as ChapterDiscoveryResult.Success
 
-        // Verify valid chapters
-        assertEquals(3, success.chapters.size)
-        val ch1 = success.chapters.first { it.chapterNumber == 1 }
+        // Verify valid chapters (including flexible .cbz names per Issue B)
+        assertEquals(4, success.chapters.size)
+        val ch1 = success.chapters.first { it.fileName == "Chapter 1.cbz" }
         assertEquals("Chapter 1.cbz", ch1.fileName)
         assertEquals("$comicPath/Chapter 1.cbz", ch1.relativePath)
 
-        val ch2 = success.chapters.first { it.chapterNumber == 2 }
+        val ch2 = success.chapters.first { it.fileName == "Chapter 2.cbz" }
         assertEquals("Chapter 2.cbz", ch2.fileName)
 
-        val ch10 = success.chapters.first { it.chapterNumber == 10 }
+        val ch10 = success.chapters.first { it.fileName == "chapter 10.cbz" }
         assertEquals("chapter 10.cbz", ch10.fileName)
 
-        // Verify rejected files list
-        assertEquals(5, success.rejectedFiles.size)
+        val special = success.chapters.first { it.fileName == "Special Chapter.cbz" }
+        assertEquals("Special Chapter.cbz", special.fileName)
+
+        // Verify rejected files list (non-.cbz and directories)
+        assertEquals(4, success.rejectedFiles.size)
         val rejectedNames = success.rejectedFiles.map { it.fileName }
         assertTrue(rejectedNames.contains(".nomedia"))
         assertTrue(rejectedNames.contains("notes.txt"))
         assertTrue(rejectedNames.contains("Chapter 3.zip"))
-        assertTrue(rejectedNames.contains("Special Chapter.cbz"))
         assertTrue(rejectedNames.contains("Extra"))
     }
 

@@ -65,8 +65,18 @@ class DefaultCbzPageDecoder(
     private var state = State.OPEN
 
     private val stateLock = Any()
+    private val zipLock = Any()
+    @Volatile
+    private var openZipFile: ZipFile? = null
     private val activeOpsCounter = AtomicInteger(0)
     private val handleClosed = AtomicBoolean(false)
+
+    private fun getOrOpenZipFile(archiveFile: File): ZipFile {
+        openZipFile?.let { return it }
+        return synchronized(zipLock) {
+            openZipFile ?: ZipFile(archiveFile).also { openZipFile = it }
+        }
+    }
 
     companion object {
         /** Maximum allowed target dimension for decoded bitmap side length (2048 px). */
@@ -106,7 +116,9 @@ class DefaultCbzPageDecoder(
             return@withContext PageDecodeResult.ArchiveClosed
         }
 
-        val metadata = this@DefaultCbzPageDecoder.pageIndex.pages.firstOrNull { it.pageIndex == pageIndex }
+        val pages = this@DefaultCbzPageDecoder.pageIndex.pages
+        val metadata = pages.getOrNull(pageIndex)?.takeIf { it.pageIndex == pageIndex }
+            ?: pages.firstOrNull { it.pageIndex == pageIndex }
             ?: return@withContext PageDecodeResult.PageNotFound(pageIndex)
 
         val safeWidth = targetWidth.coerceIn(1, MAX_DECODE_DIMENSION)
@@ -144,9 +156,10 @@ class DefaultCbzPageDecoder(
 
             val entryName = metadata.entryName
 
-            val decodedResult = ZipFile(archiveFile).use { zip ->
+            val decodedResult = try {
+                val zip = getOrOpenZipFile(archiveFile)
                 val entry = zip.getEntry(entryName)
-                    ?: return@use PageDecodeResult.PageNotFound(pageIndex)
+                    ?: return@withContext PageDecodeResult.PageNotFound(pageIndex)
 
                 // 1. Decode bounds first
                 val options = BitmapFactory.Options().apply {
@@ -158,46 +171,53 @@ class DefaultCbzPageDecoder(
                 }
 
                 if (options.outWidth <= 0 || options.outHeight <= 0) {
-                    return@use PageDecodeResult.ImageCorrupt(
+                    PageDecodeResult.ImageCorrupt(
                         pageIndex = pageIndex,
                         message = "Header gambar $entryName tidak valid atau dimensi <= 0"
                     )
+                } else {
+                    options.inSampleSize = calculateInSampleSize(options, safeWidth, safeHeight)
+                    options.inJustDecodeBounds = false
+                    options.inPreferredConfig = Bitmap.Config.ARGB_8888
+
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+
+                    // 2. Decode pixel bitmap with streaming byte limit check
+                    val rawStream = zip.getInputStream(entry)
+                    val boundedStream = BoundedInputStream(rawStream, maxImageDecompressedBytes)
+
+                    val bitmap = boundedStream.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, options)
+                    }
+
+                    if (boundedStream.exceededLimit) {
+                        PageDecodeResult.Error(
+                            IllegalStateException("Ukuran byte gambar $entryName melebihi batas $maxImageDecompressedBytes bytes")
+                        )
+                    } else if (bitmap == null) {
+                        PageDecodeResult.ImageCorrupt(
+                            pageIndex = pageIndex,
+                            message = "Gagal mendecode pixel bitmap untuk $entryName"
+                        )
+                    } else {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        PageDecodeResult.Success(
+                            pageIndex = pageIndex,
+                            bitmap = bitmap,
+                            width = bitmap.width,
+                            height = bitmap.height
+                        )
+                    }
                 }
-
-                options.inSampleSize = calculateInSampleSize(options, safeWidth, safeHeight)
-                options.inJustDecodeBounds = false
-                options.inPreferredConfig = Bitmap.Config.ARGB_8888
-
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-
-                // 2. Decode pixel bitmap with streaming byte limit check
-                val rawStream = zip.getInputStream(entry)
-                val boundedStream = BoundedInputStream(rawStream, maxImageDecompressedBytes)
-
-                val bitmap = boundedStream.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, options)
-                }
-
-                if (boundedStream.exceededLimit) {
-                    return@use PageDecodeResult.Error(
-                        IllegalStateException("Ukuran byte gambar $entryName melebihi batas $maxImageDecompressedBytes bytes")
-                    )
-                }
-
-                if (bitmap == null) {
-                    return@use PageDecodeResult.ImageCorrupt(
-                        pageIndex = pageIndex,
-                        message = "Gagal mendecode pixel bitmap untuk $entryName"
-                    )
-                }
-
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-
-                PageDecodeResult.Success(
+            } catch (ze: java.util.zip.ZipException) {
+                PageDecodeResult.ImageCorrupt(
                     pageIndex = pageIndex,
-                    bitmap = bitmap,
-                    width = bitmap.width,
-                    height = bitmap.height
+                    message = "Entri gambar $entryName rusak (ZipException): ${ze.localizedMessage}"
+                )
+            } catch (ee: java.io.EOFException) {
+                PageDecodeResult.ImageCorrupt(
+                    pageIndex = pageIndex,
+                    message = "Entri gambar $entryName terpotong (EOF): ${ee.localizedMessage}"
                 )
             }
 
@@ -240,6 +260,12 @@ class DefaultCbzPageDecoder(
 
     private fun closeArchiveHandle() {
         state = State.CLOSED
+        synchronized(zipLock) {
+            try {
+                openZipFile?.close()
+            } catch (_: Exception) {}
+            openZipFile = null
+        }
         if (handleClosed.compareAndSet(false, true)) {
             try {
                 archiveHandle.close()

@@ -165,33 +165,23 @@ class CbzPageIndexerTest {
     }
 
     @Test
-    fun indexer_maxZipEntries_returnsLimitExceeded() = runTest {
-        val zipFile = createTestZip(
-            mapOf(
-                "p1.jpg" to "a".toByteArray(),
-                "p2.jpg" to "b".toByteArray(),
-                "p3.jpg" to "c".toByteArray()
-            )
-        )
-        val limitedIndexer = DefaultCbzPageIndexer(maxTotalZipEntries = 2)
-        val result = limitedIndexer.buildIndex(chapterId = 1L, archiveFile = zipFile)
+    fun indexer_unlimitedPages_indexes501And5000PlusPagesDeterministically() = runTest {
+        val entries501 = (1..501).associate { i -> "page_$i.jpg" to byteArrayOf(1) }
+        val zip501 = createTestZip(entries501)
+        val res501 = indexer.buildIndex(chapterId = 1L, archiveFile = zip501)
+        assertTrue(res501 is PageIndexResult.Success)
+        assertEquals(501, (res501 as PageIndexResult.Success).pageIndex.totalPages)
 
-        assertTrue("Result must be LimitExceeded when entries exceed limit", result is PageIndexResult.LimitExceeded)
-    }
-
-    @Test
-    fun indexer_maxPages_returnsLimitExceeded() = runTest {
-        val zipFile = createTestZip(
-            mapOf(
-                "p1.jpg" to "a".toByteArray(),
-                "p2.jpg" to "b".toByteArray(),
-                "p3.jpg" to "c".toByteArray()
-            )
-        )
-        val limitedIndexer = DefaultCbzPageIndexer(maxPageCount = 2)
-        val result = limitedIndexer.buildIndex(chapterId = 1L, archiveFile = zipFile)
-
-        assertTrue("Result must be LimitExceeded when page count exceeds limit", result is PageIndexResult.LimitExceeded)
+        val entries5200 = (5200 downTo 1).associate { i -> "page_$i.jpg" to byteArrayOf(1) }
+        val zip5200 = createTestZip(entries5200)
+        val res5200 = indexer.buildIndex(chapterId = 2L, archiveFile = zip5200)
+        assertTrue(res5200 is PageIndexResult.Success)
+        val index5200 = (res5200 as PageIndexResult.Success).pageIndex
+        assertEquals(5200, index5200.totalPages)
+        assertEquals("page_1.jpg", index5200.pages.first().entryName)
+        assertEquals("page_2.jpg", index5200.pages[1].entryName)
+        assertEquals("page_10.jpg", index5200.pages[9].entryName)
+        assertEquals("page_5200.jpg", index5200.pages.last().entryName)
     }
 
     @Test

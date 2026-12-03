@@ -97,7 +97,8 @@ class DefaultAppContainer(
             KitsuneDatabase.MIGRATION_3_4,
             KitsuneDatabase.MIGRATION_4_5,
             KitsuneDatabase.MIGRATION_5_6,
-            KitsuneDatabase.MIGRATION_6_7
+            KitsuneDatabase.MIGRATION_6_7,
+            KitsuneDatabase.MIGRATION_7_8
         )
         .build()
     }
@@ -112,7 +113,7 @@ class DefaultAppContainer(
 
     override val coverCacheManager: CoverCacheManager by lazy {
         CoverCacheManager(
-            cacheDir = File(appContext.cacheDir, "covers"),
+            cacheDir = File(appContext.filesDir, "covers"),
             coverExtractor = coverExtractor,
             comicDao = database.comicDao(),
             chapterDao = database.chapterDao()

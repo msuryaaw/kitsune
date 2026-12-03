@@ -40,25 +40,33 @@ class ChapterFileNameParserTest {
     }
 
     @Test
-    fun parse_numberExceedingIntBounds_returnsInvalidWithoutCrash() {
+    fun parse_numberExceedingIntBounds_doesNotCrashAndReturnsValidFlexibleName() {
         val overflowStr = "Chapter 99999999999999999999.cbz"
         val result = ChapterFileNameParser.parse(overflowStr)
-        assertTrue(result is ChapterParseResult.Invalid)
-        val invalid = result as ChapterParseResult.Invalid
-        assertEquals(overflowStr, invalid.fileName)
-        assertTrue(invalid.reason.contains("exceeds integer range"))
+        assertTrue(result is ChapterParseResult.Valid)
+        val valid = result as ChapterParseResult.Valid
+        assertEquals(overflowStr, valid.fileName)
+        assertEquals("Chapter 99999999999999999999", valid.displayName)
     }
 
     @Test
-    fun parse_leadingOrTrailingWhitespace_returnsInvalid() {
-        val resLeading = ChapterFileNameParser.parse(" Chapter 1.cbz")
-        assertTrue(resLeading is ChapterParseResult.Invalid)
-
-        val resTrailing = ChapterFileNameParser.parse("Chapter 1.cbz ")
-        assertTrue(resTrailing is ChapterParseResult.Invalid)
-
-        val resBoth = ChapterFileNameParser.parse("   Chapter 1.cbz   ")
-        assertTrue(resBoth is ChapterParseResult.Invalid)
+    fun parse_flexibleCbzNames_returnsValidWithDisplayNameWithoutExtension() {
+        val cases = listOf(
+            "001.cbz" to "001",
+            "Prologue.cbz" to "Prologue",
+            "Vol 01 Ch 001 - Beginning.cbz" to "Vol 01 Ch 001 - Beginning",
+            "Ch.01.cbz" to "Ch.01",
+            "Chapter1.cbz" to "Chapter1",
+            "Chapter 1 - Final.cbz" to "Chapter 1 - Final",
+            "Special Extra.CBZ" to "Special Extra"
+        )
+        cases.forEach { (input, expectedDisplay) ->
+            val res = ChapterFileNameParser.parse(input)
+            assertTrue("Expected Valid for $input", res is ChapterParseResult.Valid)
+            val valid = res as ChapterParseResult.Valid
+            assertEquals(input, valid.fileName)
+            assertEquals(expectedDisplay, valid.displayName)
+        }
     }
 
     @Test
@@ -91,24 +99,13 @@ class ChapterFileNameParserTest {
 
     @Test
     fun parse_invalidNames_returnsInvalidWithoutThrowing() {
-        // Missing space
-        val res1 = ChapterFileNameParser.parse("Chapter1.cbz")
-        assertTrue(res1 is ChapterParseResult.Invalid)
-
-        // Non-number
-        val res2 = ChapterFileNameParser.parse("Chapter One.cbz")
-        assertTrue(res2 is ChapterParseResult.Invalid)
+        // Empty base name
+        val resEmptyBase = ChapterFileNameParser.parse(".cbz")
+        assertTrue(resEmptyBase is ChapterParseResult.Invalid)
 
         // Wrong extension
         val res3 = ChapterFileNameParser.parse("Chapter 1.zip")
         assertTrue(res3 is ChapterParseResult.Invalid)
-
-        // Extra suffix/prefix
-        val res4 = ChapterFileNameParser.parse("My Chapter 1.cbz")
-        assertTrue(res4 is ChapterParseResult.Invalid)
-
-        val res5 = ChapterFileNameParser.parse("Chapter 1 - Final.cbz")
-        assertTrue(res5 is ChapterParseResult.Invalid)
 
         // Non-chapter files
         val res6 = ChapterFileNameParser.parse("cover.jpg")
@@ -129,7 +126,9 @@ class ChapterFileNameParserTest {
     fun isValidChapterFileName_convenienceMethodMatchesParse() {
         assertTrue(ChapterFileNameParser.isValidChapterFileName("Chapter 1.cbz"))
         assertTrue(ChapterFileNameParser.isValidChapterFileName("chapter 10.cbz"))
-        assertFalse(ChapterFileNameParser.isValidChapterFileName("Chapter1.cbz"))
+        assertTrue(ChapterFileNameParser.isValidChapterFileName("Prologue.cbz"))
+        assertTrue(ChapterFileNameParser.isValidChapterFileName("Chapter1.cbz"))
+        assertFalse(ChapterFileNameParser.isValidChapterFileName(".cbz"))
         assertFalse(ChapterFileNameParser.isValidChapterFileName("notes.txt"))
         assertFalse(ChapterFileNameParser.isValidChapterFileName(null))
     }

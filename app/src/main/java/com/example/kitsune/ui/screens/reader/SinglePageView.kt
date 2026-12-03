@@ -24,7 +24,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +108,13 @@ fun SinglePageView(
             pageFit = pageFit
         )
         val retryTrigger = androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+        var lastLoadedBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+
+        LaunchedEffect(currentPageIndex, targetWidthPx, targetHeightPx) {
+            if (targetWidthPx > 0 && targetHeightPx > 0) {
+                viewModel.preloadAdjacentPages(currentPageIndex, targetWidthPx, targetHeightPx)
+            }
+        }
 
         val contentScale = when (pageFit) {
             "fit_width" -> ContentScale.FillWidth
@@ -104,79 +122,134 @@ fun SinglePageView(
             else -> ContentScale.Fit
         }
 
-        val renderState by produceState<PageRenderState>(
-            initialValue = PageRenderState.Loading,
-            currentPageIndex,
-            targetWidthPx,
-            targetHeightPx,
-            retryTrigger.intValue
-        ) {
-            value = PageRenderState.Loading
-            when (val decodeResult = viewModel.decodePage(currentPageIndex, targetWidthPx, targetHeightPx)) {
-                is PageDecodeResult.Success -> {
-                    value = PageRenderState.Loaded(decodeResult.bitmap.asImageBitmap())
-                }
-                is PageDecodeResult.ImageCorrupt -> {
-                    value = PageRenderState.Corrupt("Header gambar tidak valid atau corrupt: ${decodeResult.message}")
-                }
-                is PageDecodeResult.PageNotFound -> {
-                    value = PageRenderState.Error("Halaman ${currentPageIndex + 1} tidak ditemukan")
-                }
-                is PageDecodeResult.ArchiveClosed -> {
-                    value = PageRenderState.Error("Reader telah ditutup")
-                }
-                is PageDecodeResult.Error -> {
-                    value = PageRenderState.Error("Gagal mendecode halaman ${currentPageIndex + 1}: ${decodeResult.exception.localizedMessage}")
+        AnimatedContent(
+            targetState = currentPageIndex,
+            transitionSpec = {
+                val dir = resolveReaderSlideDirection(
+                    previousPageIndex = initialState,
+                    targetPageIndex = targetState,
+                    readingDirection = readingDirection
+                )
+                (slideInHorizontally(animationSpec = tween(220)) { fullWidth -> dir * fullWidth } +
+                    fadeIn(animationSpec = tween(180)))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = tween(220)) { fullWidth -> -dir * fullWidth } +
+                            fadeOut(animationSpec = tween(180))
+                    )
+            },
+            label = "ReaderPageSlide",
+            modifier = Modifier.fillMaxSize()
+        ) { pageIndex ->
+            val renderState by produceState<PageRenderState>(
+                initialValue = PageRenderState.Loading,
+                pageIndex,
+                targetWidthPx,
+                targetHeightPx,
+                retryTrigger.intValue
+            ) {
+                value = PageRenderState.Loading
+                when (val decodeResult = viewModel.decodePage(pageIndex, targetWidthPx, targetHeightPx)) {
+                    is PageDecodeResult.Success -> {
+                        val img = decodeResult.bitmap.asImageBitmap()
+                        lastLoadedBitmap = img
+                        value = PageRenderState.Loaded(img)
+                    }
+                    is PageDecodeResult.ImageCorrupt -> {
+                        value = PageRenderState.Corrupt("Header gambar tidak valid atau corrupt: ${decodeResult.message}")
+                    }
+                    is PageDecodeResult.PageNotFound -> {
+                        value = PageRenderState.Error("Halaman ${pageIndex + 1} tidak ditemukan")
+                    }
+                    is PageDecodeResult.ArchiveClosed -> {
+                        value = PageRenderState.Error("Reader telah ditutup")
+                    }
+                    is PageDecodeResult.Error -> {
+                        value = PageRenderState.Error("Gagal mendecode halaman ${pageIndex + 1}: ${decodeResult.exception.localizedMessage}")
+                    }
                 }
             }
-        }
 
-        when (val state = renderState) {
-            is PageRenderState.Loading -> {
-                CircularProgressIndicator()
-            }
-            is PageRenderState.Loaded -> {
-                if (pageFit == "fit_width") {
-                    val scrollState = rememberScrollState()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        Image(
-                            painter = BitmapPainter(state.imageBitmap),
-                            contentDescription = "Halaman ${currentPageIndex + 1}",
-                            contentScale = contentScale,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .wrapContentHeight()
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                when (val state = renderState) {
+                    is PageRenderState.Loading -> {
+                        val fallback = lastLoadedBitmap
+                        if (fallback != null) {
+                            Image(
+                                painter = BitmapPainter(fallback),
+                                contentDescription = "Halaman ${pageIndex + 1}",
+                                contentScale = contentScale,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    is PageRenderState.Loaded -> {
+                        if (pageFit == "fit_width") {
+                            val scrollState = rememberScrollState()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scrollState),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Image(
+                                    painter = BitmapPainter(state.imageBitmap),
+                                    contentDescription = "Halaman ${pageIndex + 1}",
+                                    contentScale = contentScale,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .wrapContentHeight()
+                                )
+                            }
+                        } else {
+                            Image(
+                                painter = BitmapPainter(state.imageBitmap),
+                                contentDescription = "Halaman ${pageIndex + 1}",
+                                contentScale = contentScale,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    is PageRenderState.Corrupt -> {
+                        PageErrorCard(
+                            message = state.message,
+                            onRetry = { retryTrigger.intValue++ },
+                            onSkip = { viewModel.goToNextPage() }
                         )
                     }
-                } else {
-                    Image(
-                        painter = BitmapPainter(state.imageBitmap),
-                        contentDescription = "Halaman ${currentPageIndex + 1}",
-                        contentScale = contentScale,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    is PageRenderState.Error -> {
+                        PageErrorCard(
+                            message = state.message,
+                            onRetry = { retryTrigger.intValue++ },
+                            onSkip = { viewModel.goToNextPage() }
+                        )
+                    }
                 }
             }
-            is PageRenderState.Corrupt -> {
-                PageErrorCard(
-                    message = state.message,
-                    onRetry = { retryTrigger.intValue++ },
-                    onSkip = { viewModel.goToNextPage() }
-                )
-            }
-            is PageRenderState.Error -> {
-                PageErrorCard(
-                    message = state.message,
-                    onRetry = { retryTrigger.intValue++ },
-                    onSkip = { viewModel.goToNextPage() }
-                )
-            }
         }
+    }
+}
+
+/**
+ * Resolves the horizontal slide sign for [AnimatedContent] when turning from [previousPageIndex]
+ * to [targetPageIndex] under [readingDirection] ("LTR" or "RTL").
+ * Returns +1 when the incoming page enters from the right, or -1 when it enters from the left.
+ */
+internal fun resolveReaderSlideDirection(
+    previousPageIndex: Int,
+    targetPageIndex: Int,
+    readingDirection: String
+): Int {
+    val isForward = targetPageIndex >= previousPageIndex
+    val isRtl = readingDirection.equals("RTL", ignoreCase = true)
+    return if (isRtl) {
+        if (isForward) -1 else 1
+    } else {
+        if (isForward) 1 else -1
     }
 }
 

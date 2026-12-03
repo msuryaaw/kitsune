@@ -27,18 +27,10 @@ interface CbzPageIndexer {
  * natural order sorting, duplicate rejection, and safety caps.
  */
 class DefaultCbzPageIndexer(
-    private val maxTotalZipEntries: Int = MAX_TOTAL_ZIP_ENTRIES,
-    private val maxPageCount: Int = MAX_PAGE_COUNT,
     private val maxUncompressedEntrySizeBytes: Long = MAX_UNCOMPRESSED_ENTRY_SIZE_BYTES
 ) : CbzPageIndexer {
 
     companion object {
-        /** Maximum allowed total ZIP entries in an archive. */
-        const val MAX_TOTAL_ZIP_ENTRIES = 10_000
-
-        /** Maximum allowed image pages in a chapter. */
-        const val MAX_PAGE_COUNT = 1_000
-
         /** Maximum allowed uncompressed size for a single image entry (100 MiB). */
         const val MAX_UNCOMPRESSED_ENTRY_SIZE_BYTES = 100L * 1024L * 1024L
 
@@ -70,11 +62,6 @@ class DefaultCbzPageIndexer(
                 while (entries.hasMoreElements()) {
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     totalZipEntries++
-                    if (totalZipEntries > maxTotalZipEntries) {
-                        return@withContext PageIndexResult.LimitExceeded(
-                            "Total entri dalam arsip ZIP melebihi batas $maxTotalZipEntries entri"
-                        )
-                    }
 
                     val entry: ZipEntry = try {
                         entries.nextElement()
@@ -123,12 +110,6 @@ class DefaultCbzPageIndexer(
                                 sizeBytes = size
                             )
                         )
-
-                        if (rawCandidates.size > maxPageCount) {
-                            return@withContext PageIndexResult.LimitExceeded(
-                                "Jumlah halaman gambar melebihi batas maksimum $maxPageCount halaman per chapter"
-                            )
-                        }
                     }
                 }
 

@@ -38,6 +38,11 @@ class IncrementalCbzCataloger(
 ) : CbzCataloger {
 
     /**
+     * Creates a concurrency-safe scoped instance sharing only the stateless [delegate].
+     */
+    fun newScopedInstance(): IncrementalCbzCataloger = IncrementalCbzCataloger(delegate)
+
+    /**
      * A cached catalog entry representing a previously-indexed chapter archive.
      *
      * @param fileSize Byte size of the archive as recorded during the previous scan.

@@ -25,9 +25,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
-import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -40,11 +40,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -231,7 +233,7 @@ fun ReaderScreen(
                                 enabled = currState.chapters.isNotEmpty()
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.FormatListBulleted,
+                                    imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
                                     contentDescription = "Select Chapter"
                                 )
                             }
@@ -269,8 +271,7 @@ fun ReaderScreen(
             if (currState is ReaderUiState.Success) {
                 ReaderControlPanel(
                     state = currState,
-                    viewModel = viewModel,
-                    onOpenReaderSettings = { showSettingsDialog = true }
+                    viewModel = viewModel
                 )
             }
         }
@@ -281,17 +282,34 @@ fun ReaderScreen(
 private fun ReaderControlPanel(
     state: ReaderUiState.Success,
     viewModel: ReaderViewModel,
-    onOpenReaderSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val totalPages = state.pageIndex.totalPages
-    val currentPageDisplay = (state.currentPageIndex + 1).coerceAtMost(totalPages)
+    val committedSliderFraction = if (totalPages > 1) {
+        state.currentPageIndex.toFloat() / (totalPages - 1).toFloat()
+    } else 0f
+
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var dragFraction by remember(state.currentPageIndex, totalPages) {
+        mutableStateOf(committedSliderFraction)
+    }
+
+    val activeFraction = if (isDraggingSlider) dragFraction else committedSliderFraction
+    val previewPageIndex = if (totalPages > 1) {
+        (activeFraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1)
+    } else 0
+    val currentPageDisplay = (previewPageIndex + 1).coerceAtMost(totalPages)
     val progressFraction = if (totalPages > 0) {
         (currentPageDisplay.toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val sliderFraction = if (totalPages > 1) {
-        state.currentPageIndex.toFloat() / (totalPages - 1).toFloat()
-    } else 0f
+
+    val modeLabel = if (state.readerMode == "vertical_continuous" || state.readerMode == "vertical") "Vertical Continuous" else "Single Page"
+    val dirLabel = state.readingDirection.uppercase()
+    val fitLabel = when (state.pageFit) {
+        "fit_width" -> "Fit Width"
+        "fit_height" -> "Fit Height"
+        else -> "Fit Screen"
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -302,10 +320,10 @@ private fun ReaderControlPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Page Info Row
+            // Compact Page Info + Progress Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -317,18 +335,26 @@ private fun ReaderControlPanel(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${(progressFraction * 100).toInt()}% of chapter",
+                    text = "${(progressFraction * 100).toInt()}% · $modeLabel · $dirLabel · $fitLabel",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
             }
 
-            // Progress Slider
+            // Progress Slider: previews page during drag and commits decode on release
             Slider(
-                value = sliderFraction,
+                value = activeFraction,
                 onValueChange = { fraction ->
                     if (totalPages > 1) {
-                        val targetIndex = (fraction * (totalPages - 1)).roundToInt()
+                        isDraggingSlider = true
+                        dragFraction = fraction.coerceIn(0f, 1f)
+                    }
+                },
+                onValueChangeFinished = {
+                    if (totalPages > 1 && isDraggingSlider) {
+                        val targetIndex = (dragFraction * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1)
+                        isDraggingSlider = false
                         viewModel.setCurrentPageIndex(targetIndex)
                     }
                 },
@@ -340,39 +366,11 @@ private fun ReaderControlPanel(
                     inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             )
-
-            // Preference Summary & Settings Icon
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val modeLabel = if (state.readerMode == "vertical_continuous" || state.readerMode == "vertical") "Vertical Continuous" else "Single Page"
-                val dirLabel = state.readingDirection.uppercase()
-                val fitLabel = when (state.pageFit) {
-                    "fit_width" -> "Fit Width"
-                    "fit_height" -> "Fit Height"
-                    else -> "Fit Screen"
-                }
-
-                Text(
-                    text = "$modeLabel · $dirLabel · $fitLabel",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                IconButton(onClick = onOpenReaderSettings) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Reader Settings",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReaderSettingsDialog(
     currentMode: String,
@@ -385,100 +383,100 @@ private fun ReaderSettingsDialog(
     onKeepScreenAwakeChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Reader Settings") },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Reader Settings",
+                style = MaterialTheme.typography.titleLarge
+            )
+
+            // Reading Mode (K-31 independent)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Reading Mode",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                com.example.kitsune.ui.components.KitsuneSegmentedControl(
+                    options = listOf(
+                        "single_page" to "Single Page",
+                        "vertical_continuous" to "Vertical Continuous"
+                    ),
+                    selected = if (currentMode == "vertical_continuous" || currentMode == "vertical") {
+                        "vertical_continuous"
+                    } else {
+                        "single_page"
+                    },
+                    onSelected = onModeSelected
+                )
+            }
+
+            // Reading Direction (K-31 independent)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Reading Direction",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                com.example.kitsune.ui.components.KitsuneSegmentedControl(
+                    options = listOf("ltr" to "LTR", "rtl" to "RTL"),
+                    selected = currentDirection,
+                    onSelected = onDirectionSelected
+                )
+            }
+
+            // Page Fit (K-31 independent)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Page Fit",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                com.example.kitsune.ui.components.KitsuneSegmentedControl(
+                    options = listOf(
+                        "fit_screen" to "Fit Screen",
+                        "fit_width" to "Fit Width",
+                        "fit_height" to "Fit Height"
+                    ),
+                    selected = currentFit,
+                    onSelected = onFitSelected
+                )
+            }
+
+            // Keep Screen Awake (K-31 independent)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Reading Mode
-                Column {
-                    Text(
-                        text = "Reading Mode",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = currentMode == "single_page",
-                            onClick = { onModeSelected("single_page") },
-                            label = { Text("Single Page") }
-                        )
-                        FilterChip(
-                            selected = currentMode == "vertical_continuous" || currentMode == "vertical",
-                            onClick = { onModeSelected("vertical_continuous") },
-                            label = { Text("Vertical Continuous") }
-                        )
-                    }
-                }
-
-                // Reading Direction
-                Column {
-                    Text(
-                        text = "Reading Direction",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = currentDirection == "ltr",
-                            onClick = { onDirectionSelected("ltr") },
-                            label = { Text("LTR") }
-                        )
-                        FilterChip(
-                            selected = currentDirection == "rtl",
-                            onClick = { onDirectionSelected("rtl") },
-                            label = { Text("RTL") }
-                        )
-                    }
-                }
-
-                // Page Fit
-                Column {
-                    Text(
-                        text = "Page Fit",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("fit_screen" to "Fit Screen", "fit_width" to "Fit Width", "fit_height" to "Fit Height").forEach { (fit, label) ->
-                            FilterChip(
-                                selected = currentFit == fit,
-                                onClick = { onFitSelected(fit) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-
-                // Keep Screen Awake
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Keep Screen Awake",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = keepScreenAwake,
-                            onClick = { onKeepScreenAwakeChanged(!keepScreenAwake) },
-                            label = { Text(if (keepScreenAwake) "Enabled" else "Disabled") }
-                        )
-                    }
+                    Text(
+                        text = "Prevent screen sleep while reading",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
+                Switch(
+                    checked = keepScreenAwake,
+                    onCheckedChange = onKeepScreenAwakeChanged
+                )
             }
         }
-    )
+    }
 }
 
 @Composable
@@ -547,6 +545,7 @@ private fun ReaderErrorView(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChapterSelectorDialog(
     chapters: List<com.example.kitsune.data.entity.ChapterEntity>,
@@ -554,15 +553,23 @@ private fun ChapterSelectorDialog(
     onChapterSelect: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Select Chapter") },
-        text = {
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Select Chapter", style = MaterialTheme.typography.titleLarge)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .height(320.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(chapters, key = { it.id }) { chapter ->
                     val isSelected = chapter.id == currentChapterId
@@ -572,11 +579,11 @@ private fun ChapterSelectorDialog(
                             .clickable {
                                 onChapterSelect(chapter.id)
                             },
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.small
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -596,13 +603,8 @@ private fun ChapterSelectorDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
-            }
         }
-    )
+    }
 }
 
 fun String.removeSuffixCaseInsensitive(suffix: String): String {

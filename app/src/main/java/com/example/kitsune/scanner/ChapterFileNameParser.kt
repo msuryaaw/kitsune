@@ -1,27 +1,24 @@
 package com.example.kitsune.scanner
 
 /**
- * Result of parsing a chapter file name (e.g. "Chapter 1.cbz").
+ * Result of parsing a chapter file name (e.g. "Chapter 1.cbz", "One Piece 001.cbz", "The Beginning.cbz").
  */
 sealed class ChapterParseResult {
     /**
-     * Successfully recognized a chapter file adhering to `Chapter <angka>.cbz`.
+     * Successfully recognized a valid `.cbz` chapter file.
      *
-     * @param fileName The original file name (e.g. "Chapter 1.cbz").
-     * @param chapterNumber The parsed chapter number as an integer.
+     * @param fileName The original file name (e.g. "One Piece 001.cbz").
+     * @param displayName The chapter title derived directly from [fileName] without `.cbz`.
+     * @param chapterNumber Optional numeric hint extracted from [displayName] for legacy fallback, or 0 if none.
      */
     data class Valid(
         val fileName: String,
-        val chapterNumber: Int
+        val chapterNumber: Int,
+        val displayName: String = fileName.dropLast(4)
     ) : ChapterParseResult()
 
     /**
-     * File name did not match the required `Chapter <angka>.cbz` convention.
-     * The application will ignore or register this in scan diagnostics,
-     * without modifying the original file name on disk.
-     *
-     * @param fileName The original file name that was rejected.
-     * @param reason Description of why the file name is invalid.
+     * File name is empty, blank, or not a `.cbz` archive.
      */
     data class Invalid(
         val fileName: String,
@@ -30,39 +27,52 @@ sealed class ChapterParseResult {
 }
 
 /**
- * Pure parser for chapter file names based on Kitsune CBZ and Filesystem specifications.
- * Recognizes case-insensitive pattern: `^Chapter\s+(\d+)\.cbz$`
+ * Pure parser for chapter CBZ file names.
+ * Accepts any non-empty base file name ending in `.cbz` (case-insensitive) without requiring
+ * a `Chapter` prefix or numeric suffix.
  */
 object ChapterFileNameParser {
 
-    private val CHAPTER_REGEX = Regex("""^Chapter\s+(\d+)\.cbz$""", RegexOption.IGNORE_CASE)
+    private val NUMBER_HINT_REGEX = Regex("""(\d+)""")
 
     /**
      * Parses the given [fileName].
-     * Returns [ChapterParseResult.Valid] if it matches `Chapter <angka>.cbz` without renaming the file,
-     * or [ChapterParseResult.Invalid] otherwise.
+     * Returns [ChapterParseResult.Valid] for any non-blank `.cbz` file with a non-empty base name,
+     * preserving the original base name as [ChapterParseResult.Valid.displayName].
      */
     fun parse(fileName: String?): ChapterParseResult {
         if (fileName.isNullOrBlank()) {
             return ChapterParseResult.Invalid(fileName.orEmpty(), "File name is empty or blank")
         }
 
-        val match = CHAPTER_REGEX.matchEntire(fileName)
-            ?: return ChapterParseResult.Invalid(
+        val trimmed = fileName.trim()
+        if (!trimmed.endsWith(".cbz", ignoreCase = true)) {
+            return ChapterParseResult.Invalid(
                 fileName,
-                "File name does not match required convention 'Chapter <number>.cbz'"
+                "File does not have a .cbz extension"
             )
+        }
 
-        val numberStr = match.groupValues[1]
-        val number = numberStr.toIntOrNull()
-            ?: return ChapterParseResult.Invalid(
+        val baseName = trimmed.substring(0, trimmed.length - 4)
+        if (baseName.isBlank()) {
+            return ChapterParseResult.Invalid(
                 fileName,
-                "Chapter number '$numberStr' exceeds integer range"
+                "Chapter file name cannot be empty before .cbz"
             )
+        }
+
+        // Optional numeric hint for legacy compatibility (not required for validity or primary sort)
+        val numberHint = NUMBER_HINT_REGEX.findAll(baseName)
+            .lastOrNull()
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: 0
 
         return ChapterParseResult.Valid(
             fileName = fileName,
-            chapterNumber = number
+            chapterNumber = numberHint,
+            displayName = baseName
         )
     }
 

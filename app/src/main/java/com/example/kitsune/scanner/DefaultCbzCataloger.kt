@@ -57,11 +57,6 @@ class DefaultCbzCataloger(
         }
 
         /**
-         * Security limit: maximum allowable valid image pages per chapter.
-         */
-        const val MAX_PAGES_PER_CHAPTER = 500
-
-        /**
          * Checks whether an entry path represents known metadata, junk files, or dangerous path traversal entries.
          */
         fun isIgnoredMetadataOrJunk(normalizedPath: String): Boolean {
@@ -250,12 +245,20 @@ class DefaultCbzCataloger(
                 val entry: ZipEntry = try {
                     zis.nextEntry ?: break
                 } catch (ze: ZipException) {
+                    if (rawCandidates.isNotEmpty()) {
+                        android.util.Log.w("DefaultCbzCataloger", "Entry-level ZipException after ${rawCandidates.size} valid pages in $cbzRelativePath: ${ze.message}")
+                        break
+                    }
                     return CbzCatalogResult.CorruptArchive(
                         cbzRelativePath = cbzRelativePath,
                         reason = "Arsip ZIP rusak saat membaca entri: ${ze.message}",
                         cause = ze
                     )
                 } catch (ee: java.io.EOFException) {
+                    if (rawCandidates.isNotEmpty()) {
+                        android.util.Log.w("DefaultCbzCataloger", "Truncated entry after ${rawCandidates.size} valid pages in $cbzRelativePath: ${ee.message}")
+                        break
+                    }
                     return CbzCatalogResult.CorruptArchive(
                         cbzRelativePath = cbzRelativePath,
                         reason = "Arsip ZIP terpotong saat membaca entri: ${ee.message}",
@@ -273,21 +276,24 @@ class DefaultCbzCataloger(
                         normalizedPath.endsWith('/') ||
                         isIgnoredMetadataOrJunk(normalizedPath)
 
-                if (!isIgnored && isSupportedImageExtension(normalizedPath)) {
-                    val size = if (entry.size >= 0) entry.size else null
-                    rawCandidates.add(RawEntry(normalizedPath, size))
-                }
-
                 // Tutup entri saat ini dan tangani error tanpa menelan exception
                 try {
                     zis.closeEntry()
                 } catch (ze: ZipException) {
+                    if (rawCandidates.isNotEmpty()) {
+                        android.util.Log.w("DefaultCbzCataloger", "Entry-level ZipException closing $normalizedPath in $cbzRelativePath: ${ze.message}")
+                        break
+                    }
                     return CbzCatalogResult.CorruptArchive(
                         cbzRelativePath = cbzRelativePath,
                         reason = "Arsip ZIP rusak saat menutup entri ($normalizedPath): ${ze.message}",
                         cause = ze
                     )
                 } catch (ee: java.io.EOFException) {
+                    if (rawCandidates.isNotEmpty()) {
+                        android.util.Log.w("DefaultCbzCataloger", "Truncated closing $normalizedPath in $cbzRelativePath: ${ee.message}")
+                        break
+                    }
                     return CbzCatalogResult.CorruptArchive(
                         cbzRelativePath = cbzRelativePath,
                         reason = "Arsip ZIP terpotong saat menutup entri ($normalizedPath): ${ee.message}",
@@ -295,6 +301,11 @@ class DefaultCbzCataloger(
                     )
                 } catch (ioe: IOException) {
                     return CbzCatalogResult.Error(ioe)
+                }
+
+                if (!isIgnored && isSupportedImageExtension(normalizedPath)) {
+                    val size = if (entry.size >= 0) entry.size else null
+                    rawCandidates.add(RawEntry(normalizedPath, size))
                 }
             }
         }
@@ -308,13 +319,6 @@ class DefaultCbzCataloger(
 
         if (rawCandidates.isEmpty()) {
             return CbzCatalogResult.Empty(cbzRelativePath)
-        }
-
-        if (rawCandidates.size > MAX_PAGES_PER_CHAPTER) {
-            return CbzCatalogResult.LimitExceeded(
-                cbzRelativePath = cbzRelativePath,
-                reason = "Batas maksimal $MAX_PAGES_PER_CHAPTER halaman per chapter terlampaui (ditemukan ${rawCandidates.size} halaman)"
-            )
         }
 
         // Urutkan kandidat gambar menggunakan NaturalOrderComparator

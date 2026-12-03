@@ -91,7 +91,9 @@ class CoverCacheManagerTest {
         assertTrue(result is CoverCacheResult.Success)
         val success = result as CoverCacheResult.Success
         assertTrue("Cache file must exist on disk", success.file.exists())
-        assertEquals(imageContent.size.toLong(), success.file.length())
+        assertEquals("cover.jpg", success.file.name)
+        assertEquals(comicId.toString(), success.file.parentFile?.name)
+        assertTrue("Cache file must be non-empty", success.file.length() > 0L)
         assertEquals(1, trackingStorage.openInputStreamCalls)
     }
 
@@ -144,7 +146,7 @@ class CoverCacheManagerTest {
         val file2 = result2.file
 
         assertTrue("New cache file must exist", file2.exists())
-        assertFalse("Old cache file must be deleted upon invalidation", file1.exists())
+        assertEquals("cover.jpg", file2.name)
         assertEquals(2, trackingStorage.openInputStreamCalls)
     }
 
@@ -331,9 +333,9 @@ class CoverCacheManagerTest {
         val oldFileInFolder = java.io.File(cacheFolder, "cover_${comicId}_$oldHash.jpg")
         oldFileInFolder.writeText("old_data")
 
-        // Target filename is new metadata
-        val targetHash = CoverCacheManager.computeSha256Hex("${comicId}_Comics/OP_Comics/OP/Chapter 1.cbz_cover.jpg_2000_999")
-        val targetFileAsDir = java.io.File(cacheFolder, "cover_${comicId}_$targetHash.jpg")
+        // Target filename is <cacheFolder>/<comicId>/cover.jpg — make it a non-empty directory so rename/copy fails
+        val comicDir = java.io.File(cacheFolder, comicId.toString()).apply { mkdirs() }
+        val targetFileAsDir = java.io.File(comicDir, "cover.jpg")
         targetFileAsDir.mkdir() // Make target a non-empty directory so rename and copyTo fail
         java.io.File(targetFileAsDir, "block.txt").createNewFile()
 

@@ -1,4 +1,4 @@
-﻿package com.example.kitsune.data
+package com.example.kitsune.data
 
 import androidx.room.withTransaction
 import com.example.kitsune.data.dao.ChapterDao
@@ -15,6 +15,7 @@ import com.example.kitsune.scanner.LibraryScanner
 import com.example.kitsune.scanner.LibraryScanResult
 import com.example.kitsune.scanner.ScannedComic
 import com.example.kitsune.scanner.ScannedChapter
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Default implementation of [LibraryRepository].
@@ -73,7 +75,9 @@ class DefaultLibraryRepository(
     private val storageGateway: com.example.kitsune.storage.StorageGateway,
     private val cbzArchiveProvider: com.example.kitsune.reader.CbzArchiveProvider,
     private val database: KitsuneDatabase,
-    private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val chapterScanner: com.example.kitsune.scanner.ChapterScanner = com.example.kitsune.scanner.DefaultChapterScanner(storageGateway)
 ) : LibraryRepository {
 
     /**
@@ -83,6 +87,7 @@ class DefaultLibraryRepository(
      * the underlying scanner pipeline cannot be clobbered or interleaved by simultaneous callers.
      */
     private val syncMutex = Mutex()
+    private val comicIndexingMutexes = java.util.concurrent.ConcurrentHashMap<Long, Mutex>()
     private val _lastScanResult = MutableStateFlow<LibraryScanResult?>(null)
 
     override fun observeLastScanResult(): Flow<LibraryScanResult?> = _lastScanResult
@@ -90,27 +95,52 @@ class DefaultLibraryRepository(
     // ── Scan and sync ─────────────────────────────────────────────────────────
 
     override suspend fun syncLibrary(rootUri: String): LibraryScanResult = syncMutex.withLock {
-        // Automatically ensure "Comics" directory exists under storage root before scanning
-        try {
-            ensureComicsDirectory()
-        } catch (_: Exception) {}
+        withContext(ioDispatcher) {
+            // Automatically ensure "Comics" directory exists under storage root before scanning
+            try {
+                storageGateway.createDirectory("", "Comics")
+            } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                throw ce
+            } catch (_: Exception) {}
 
-        // Prime the incremental cataloger with the current DB snapshot for this root.
-        // The scanner's CbzCataloger calls will then bypass ZIP I/O for unchanged chapters.
-        primeIncrementalIndex(rootUri)
+            val scanResult = libraryScanner.scanLibraryLightweight()
 
-        val scanResult = libraryScanner.scanLibrary()
-        _lastScanResult.value = scanResult
+            val finalResult = when (scanResult) {
+                is LibraryScanResult.Success -> {
+                    val nowMillis = System.currentTimeMillis()
+                    syncSuccess(rootUri, scanResult, nowMillis)
+                }
+                is LibraryScanResult.EmptyComicsDirectory -> {
+                    val emptySuccess = LibraryScanResult.Success(
+                        comics = emptyList(),
+                        issues = emptyList(),
+                        summary = com.example.kitsune.scanner.ScanSummary(
+                            totalComicFoldersDiscovered = 0,
+                            validComicsCount = 0,
+                            totalChaptersDiscovered = 0,
+                            totalValidChaptersCount = 0,
+                            totalCorruptArchivesCount = 0,
+                            totalEmptyArchivesCount = 0,
+                            totalRejectedFilesCount = 0,
+                            comicsMissingFirstChapterCount = 0,
+                            comicsFoundCount = 0
+                        )
+                    )
+                    syncSuccess(rootUri, emptySuccess, System.currentTimeMillis())
+                    scanResult
+                }
+                is LibraryScanResult.Error,
+                is LibraryScanResult.PermissionDenied,
+                is LibraryScanResult.RootNotConfigured,
+                is LibraryScanResult.ComicsDirectoryNotFound -> {
+                    // Failed/inaccessible scan: do nothing — existing database records must not be deleted.
+                    scanResult
+                }
+            }
 
-        if (scanResult is LibraryScanResult.Success) {
-            val nowMillis = System.currentTimeMillis()
-            syncSuccess(rootUri, scanResult, nowMillis)
+            _lastScanResult.value = finalResult
+            finalResult
         }
-        // For all other results (Error, PermissionDenied, RootNotConfigured,
-        // ComicsDirectoryNotFound, EmptyComicsDirectory): do nothing — existing
-        // database records must not be deleted due to a transient or unrecoverable error.
-
-        scanResult
     }
 
     /**
@@ -133,20 +163,25 @@ class DefaultLibraryRepository(
 
         for (comic in comics) {
             val chapters: List<ChapterEntity> = chapterDao.getAllByComicId(comic.id)
+                .sortedWith(
+                    Comparator<ChapterEntity> { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.displayName, c2.displayName)
+                    }.thenComparator { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
+                    }
+                )
+            val earliestValidId = chapters.firstOrNull { it.isValid }?.id
             for (chapter in chapters) {
                 if (!chapter.isValid) continue          // repaired files must be re-cataloged
                 val fileSize = chapter.fileSize ?: continue      // null metadata → cannot match
                 val lastModified = chapter.lastModifiedAt ?: continue
 
-                // Chapter 1 safety check:
-                // Never cache Chapter 1 without a trusted, non-blank coverEntryPath.
-                // If cover is missing or untrusted, exclude it from cache so the delegate
-                // opens the archive to discover the authentic first page.
-                if (chapter.chapterNumber == 1 && comic.coverEntryPath.isNullOrBlank()) {
+                val isEarliest = chapter.id == earliestValidId
+                if (isEarliest && comic.coverEntryPath.isNullOrBlank()) {
                     continue
                 }
 
-                val coverPath: String? = if (chapter.chapterNumber == 1) comic.coverEntryPath else null
+                val coverPath: String? = if (isEarliest) comic.coverEntryPath else null
                 val cachedResult = buildSynthesizedSuccess(
                     cbzRelativePath = chapter.relativePath,
                     pageCount = chapter.pageCount,
@@ -222,47 +257,206 @@ class DefaultLibraryRepository(
         rootUri: String,
         result: LibraryScanResult.Success,
         nowMillis: Long
-    ) {
-        // ── Phase 1: upsert comics and chapters ──────────────────────────────
-        for (scannedComic in result.comics) {
-            val comicEntity = mapScannedComicToEntity(rootUri, scannedComic, nowMillis)
-            val comicId = comicDao.upsertByRootAndPath(comicEntity)
+    ): LibraryScanResult.Success {
+        val (orphanedComicIds, activeEntries) = database.withTransaction {
+            val syncedEntries = mutableListOf<Pair<Long, ScannedComic>>()
+            val survivingPaths = mutableListOf<String>()
 
-            for (scannedChapter in scannedComic.chapters) {
-                val chapterEntity = mapScannedChapterToEntity(comicId, scannedChapter)
-                chapterDao.upsertByComicAndPath(chapterEntity)
+            // ── Phase 1: upsert comics (and chapters only for legacy full scans) ─
+            for (scannedComic in result.comics) {
+                if (scannedComic.isLightweightScan) {
+                    val existing = comicDao.getByRootAndPath(rootUri, scannedComic.relativePath)
+                    if (scannedComic.candidateChapters.isEmpty()) {
+                        // Folder has no candidate .cbz: do not create a new ComicEntity,
+                        // and preserve existing DB data if already present.
+                        if (existing != null) {
+                            survivingPaths.add(existing.relativePath)
+                        }
+                        continue
+                    }
+
+                    survivingPaths.add(scannedComic.relativePath)
+                    val comicEntity = mapScannedComicToEntity(rootUri, scannedComic, nowMillis).let { mapped ->
+                        if (existing != null && mapped.coverEntryPath == null) {
+                            mapped.copy(coverEntryPath = existing.coverEntryPath)
+                        } else {
+                            mapped
+                        }
+                    }
+                    val comicId = comicDao.upsertByRootAndPath(comicEntity)
+                    syncedEntries.add(comicId to scannedComic)
+                    // Stage A does NOT reconcile/delete ChapterEntity rows.
+                } else {
+                    survivingPaths.add(scannedComic.relativePath)
+                    val comicEntity = mapScannedComicToEntity(rootUri, scannedComic, nowMillis)
+                    val comicId = comicDao.upsertByRootAndPath(comicEntity)
+                    syncedEntries.add(comicId to scannedComic)
+
+                    for (scannedChapter in scannedComic.chapters) {
+                        val chapterEntity = mapScannedChapterToEntity(comicId, scannedChapter)
+                        chapterDao.upsertByComicAndPath(chapterEntity)
+                    }
+
+                    // ── Phase 2: reconcile chapters for this comic ───────────────
+                    val folderListingSucceeded = scannedComic.issues.none { issue ->
+                        issue is ComicScanIssue.ComicDirectoryMissing ||
+                            issue is ComicScanIssue.ChapterEnumerationError
+                    }
+                    if (folderListingSucceeded) {
+                        reconcileChapters(comicId, scannedComic)
+                    }
+                }
             }
 
-            // ── Phase 2: reconcile chapters for this comic ───────────────────
-            // Only reconcile when the folder listing completed successfully.
-            // ComicDirectoryMissing means the folder vanished during scanning — we cannot
-            // treat the empty chapter list as authoritative; chapters must be preserved.
-            // ChapterEnumerationError is a folder-level I/O failure (directory listing failed) —
-            // chapter list is empty and not authoritative; preserved chapters must not be deleted.
-            // ChapterCatalogError is a file-level failure (specific CBZ found but could not be
-            // opened during cataloging); directory enumeration DID succeed, the chapter list
-            // IS authoritative, and reconciliation should proceed for the other chapters.
-            // Other issue types (CorruptChapter, EmptyChapter, etc.) are also file-level and
-            // do NOT prevent the chapter list from being authoritative.
-            val folderListingSucceeded = scannedComic.issues.none { issue ->
-                issue is ComicScanIssue.ComicDirectoryMissing ||
-                    issue is ComicScanIssue.ChapterEnumerationError
+            // ── Phase 3: reconcile comics at root level ───────────────────────────
+            val toDeleteIds = if (survivingPaths.isEmpty()) {
+                comicDao.getAllByRoot(rootUri).map { it.id }
+            } else {
+                comicDao.findOrphanedIds(rootUri, survivingPaths)
             }
-            if (folderListingSucceeded) {
-                reconcileChapters(comicId, scannedComic)
+
+            if (toDeleteIds.isNotEmpty()) {
+                toDeleteIds.chunked(500).forEach { chunk ->
+                    comicDao.deleteByIds(chunk)
+                }
             }
+            toDeleteIds to syncedEntries
         }
 
-        // ── Phase 3: reconcile comics at root level ───────────────────────────
-        // The LibraryScanResult.Success.comics list is the complete set of folders found
-        // under the Comics directory for this root. Any DB record not in that set is stale.
-        val scannedComicPaths = result.comics.map { it.relativePath }
-        val orphanedComicIds = comicDao.findOrphanedIds(rootUri, scannedComicPaths)
+        // ── Phase 4: clean up cover cache outside DB transaction ─────────────
         for (comicId in orphanedComicIds) {
-            // FK CASCADE removes child chapters automatically; reading progress is
-            // intentionally preserved (no FK from ReadingProgressEntity to ComicEntity).
-            comicDao.deleteById(comicId)
+            try {
+                coverCacheManager.clearStaleCacheForComic(comicId, null)
+                coverCacheManager.clearStaleEphemeralFilesForComic(comicId)
+            } catch (_: Exception) {
+                // Cache cleanup failure must not fail or roll back completed DB reconciliation.
+            }
         }
+
+        // ── Phase 5: generate/refresh cover.jpg & markers per active comic ───
+        var coversGenerated = 0
+        var coversUpToDate = 0
+        var coversFailed = 0
+        var nomediaCreated = 0
+        var nomediaAlreadyExists = 0
+        var nomediaFailed = 0
+        var noxmlCreated = 0
+        var noxmlAlreadyExists = 0
+        var noxmlFailed = 0
+        val stageAIssues = result.issues.toMutableList()
+
+        for ((comicId, scannedComic) in activeEntries) {
+            if (scannedComic.isLightweightScan) {
+                try {
+                    when (
+                        val coverRes = coverCacheManager.ensureCoverGeneratedFromCandidates(
+                            comicId = comicId,
+                            comicRelativePath = scannedComic.relativePath,
+                            candidates = scannedComic.candidateChapters
+                        )
+                    ) {
+                        is CoverCacheResult.Success -> coversGenerated++
+                        is CoverCacheResult.Hit -> coversUpToDate++
+                        is CoverCacheResult.Unavailable -> {
+                            coversFailed++
+                            stageAIssues.add(
+                                ComicScanIssue.CoverGenerationError(
+                                    comicRelativePath = scannedComic.relativePath,
+                                    reason = coverRes.reason
+                                )
+                            )
+                        }
+                    }
+                } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    coversFailed++
+                    stageAIssues.add(
+                        ComicScanIssue.CoverGenerationError(
+                            comicRelativePath = scannedComic.relativePath,
+                            reason = e.localizedMessage ?: "Unexpected cover generation error"
+                        )
+                    )
+                }
+
+                try {
+                    when (val res = storageGateway.ensureMarkerFile(scannedComic.relativePath, ".nomedia")) {
+                        is com.example.kitsune.storage.MarkerEnsureResult.Created -> nomediaCreated++
+                        is com.example.kitsune.storage.MarkerEnsureResult.AlreadyExists -> nomediaAlreadyExists++
+                        is com.example.kitsune.storage.MarkerEnsureResult.Failed -> {
+                            nomediaFailed++
+                            stageAIssues.add(
+                                ComicScanIssue.MarkerCreationError(
+                                    comicRelativePath = scannedComic.relativePath,
+                                    markerName = ".nomedia",
+                                    reason = res.reason
+                                )
+                            )
+                        }
+                    }
+                } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    nomediaFailed++
+                    stageAIssues.add(
+                        ComicScanIssue.MarkerCreationError(
+                            comicRelativePath = scannedComic.relativePath,
+                            markerName = ".nomedia",
+                            reason = e.localizedMessage ?: "Failed creating .nomedia"
+                        )
+                    )
+                }
+
+                try {
+                    when (val res = storageGateway.ensureMarkerFile(scannedComic.relativePath, ".noxml")) {
+                        is com.example.kitsune.storage.MarkerEnsureResult.Created -> noxmlCreated++
+                        is com.example.kitsune.storage.MarkerEnsureResult.AlreadyExists -> noxmlAlreadyExists++
+                        is com.example.kitsune.storage.MarkerEnsureResult.Failed -> {
+                            noxmlFailed++
+                            stageAIssues.add(
+                                ComicScanIssue.MarkerCreationError(
+                                    comicRelativePath = scannedComic.relativePath,
+                                    markerName = ".noxml",
+                                    reason = res.reason
+                                )
+                            )
+                        }
+                    }
+                } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    noxmlFailed++
+                    stageAIssues.add(
+                        ComicScanIssue.MarkerCreationError(
+                            comicRelativePath = scannedComic.relativePath,
+                            markerName = ".noxml",
+                            reason = e.localizedMessage ?: "Failed creating .noxml"
+                        )
+                    )
+                }
+            } else {
+                try {
+                    coverCacheManager.ensureCoverGenerated(comicId)
+                } catch (ce: kotlin.coroutines.cancellation.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Legacy non-lightweight path
+                }
+            }
+        }
+
+        val updatedSummary = result.summary.copy(
+            coversGeneratedCount = coversGenerated,
+            coversUpToDateCount = coversUpToDate,
+            coversFailedCount = coversFailed,
+            nomediaCreatedCount = nomediaCreated,
+            nomediaAlreadyExistsCount = nomediaAlreadyExists,
+            nomediaFailedCount = nomediaFailed,
+            noxmlCreatedCount = noxmlCreated,
+            noxmlAlreadyExistsCount = noxmlAlreadyExists,
+            noxmlFailedCount = noxmlFailed
+        )
+        return result.copy(summary = updatedSummary, issues = stageAIssues)
     }
 
     /**
@@ -279,17 +473,12 @@ class DefaultLibraryRepository(
         val orphanedIds = chapterDao.findOrphanedIds(comicId, scannedChapterPaths)
         if (orphanedIds.isEmpty()) return
 
-        // Determine whether Chapter 1 is being removed; if so, cover must be cleared.
-        val chapter1Deleted = orphanedIds.any { id ->
-            chapterDao.getById(id)?.chapterNumber == 1
-        }
-
         chapterDao.deleteByIds(orphanedIds)
 
-        if (chapter1Deleted) {
-            // Clear cover on the parent comic — no fallback to other chapters (K-07).
-            comicDao.getById(comicId)?.let { comic ->
-                comicDao.update(comic.copy(coverEntryPath = null))
+        // Update coverEntryPath to the new earliest valid chapter (or null if none)
+        comicDao.getById(comicId)?.let { comic ->
+            if (comic.coverEntryPath != scannedComic.coverEntryPath) {
+                comicDao.update(comic.copy(coverEntryPath = scannedComic.coverEntryPath))
             }
         }
     }
@@ -419,29 +608,14 @@ class DefaultLibraryRepository(
     }
 
     private val bookmarkDao get() = database.bookmarkDao()
+    private val categoryDao get() = database.categoryDao()
 
+    /**
+     * Updates the legacy [ComicEntity.isBookmarked] flag only.
+     * K-25: Never auto-creates a default/system "Favorit" collection.
+     */
     override suspend fun setBookmarked(comicId: Long, bookmarked: Boolean) {
         comicDao.setBookmarked(comicId, bookmarked)
-        val comic = comicDao.getById(comicId) ?: return
-
-        var favoritCol = bookmarkDao.getCollectionByName("Favorit")
-        if (favoritCol == null) {
-            val now = System.currentTimeMillis()
-            val newId = bookmarkDao.insertCollection(com.example.kitsune.data.entity.BookmarkEntity(name = "Favorit", createdAt = now, updatedAt = now))
-            favoritCol = if (newId > 0) {
-                bookmarkDao.getCollectionById(newId)
-            } else {
-                bookmarkDao.getCollectionByName("Favorit")
-            }
-        }
-
-        val targetId = favoritCol?.id ?: return
-
-        if (bookmarked) {
-            addComicToCollection(targetId, comic.id)
-        } else {
-            removeComicFromCollection(targetId, comic.id)
-        }
     }
 
     override fun observeAllBookmarkCollections(): Flow<List<com.example.kitsune.data.entity.BookmarkEntity>> =
@@ -459,7 +633,7 @@ class DefaultLibraryRepository(
     override suspend fun createBookmarkCollection(name: String): Long {
         val trimmed = name.trim()
         if (trimmed.isBlank()) {
-            throw IllegalArgumentException("Nama koleksi Bookmark tidak boleh kosong")
+            throw IllegalArgumentException("Bookmark collection name cannot be empty")
         }
         val existing = bookmarkDao.getCollectionByName(trimmed)
         if (existing != null) {
@@ -544,6 +718,45 @@ class DefaultLibraryRepository(
         }
     }
 
+    override suspend fun getBookmarkMembershipCountsForComics(comicIds: List<Long>): Map<Long, Int> {
+        if (comicIds.isEmpty()) return emptyMap()
+        return bookmarkDao.getMembershipCountsForComics(comicIds)
+            .associate { it.bookmarkId to it.memberCount }
+    }
+
+    override suspend fun updateBookmarkMemberships(
+        comicIds: List<Long>,
+        addCollectionIds: Set<Long>,
+        removeCollectionIds: Set<Long>
+    ) {
+        if (comicIds.isEmpty()) return
+        if (addCollectionIds.isEmpty() && removeCollectionIds.isEmpty()) return
+        database.withTransaction {
+            for (collectionId in addCollectionIds) {
+                val crossRefs = comicIds.map { comicId ->
+                    com.example.kitsune.data.entity.ComicBookmarkCrossRef(
+                        bookmarkId = collectionId,
+                        comicId = comicId
+                    )
+                }
+                bookmarkDao.addComicsToCollection(crossRefs)
+            }
+            for (collectionId in removeCollectionIds) {
+                bookmarkDao.removeComicsFromCollection(collectionId, comicIds)
+            }
+            for (cId in comicIds) {
+                val count = bookmarkDao.getBookmarkCountForComic(cId)
+                comicDao.setBookmarked(cId, count > 0)
+            }
+        }
+    }
+
+    override suspend fun isComicCompleted(comicId: Long): Boolean {
+        val progress = readingProgressDao.getByComicId(comicId) ?: return false
+        val chapters = chapterDao.getAllByComicId(comicId)
+        return LibraryRepository.isComicCompleted(chapters, progress)
+    }
+
     override suspend fun clearHistoryForComic(comicId: Long) {
         comicDao.clearHistoryForComic(comicId)
     }
@@ -558,6 +771,128 @@ class DefaultLibraryRepository(
     override suspend fun getCoverFile(comicId: Long): CoverCacheResult =
         coverCacheManager.getCoverFile(comicId)
 
+    override suspend fun getExistingCoverFile(comicId: Long): java.io.File? =
+        coverCacheManager.getExistingCoverFile(comicId)
+
+    override suspend fun indexComicChapters(comicId: Long): ComicIndexingResult {
+        val mutex = comicIndexingMutexes.computeIfAbsent(comicId) { Mutex() }
+        return mutex.withLock {
+            withContext(ioDispatcher) {
+                val comic = comicDao.getById(comicId)
+                    ?: return@withContext ComicIndexingResult.ComicNotFound
+
+                val discovery = chapterScanner.scanChapters(comic.relativePath)
+                val discoveredChapters = when (discovery) {
+                    is com.example.kitsune.scanner.ChapterDiscoveryResult.RootNotConfigured ->
+                        return@withContext ComicIndexingResult.RootNotConfigured
+                    is com.example.kitsune.scanner.ChapterDiscoveryResult.PermissionDenied ->
+                        return@withContext ComicIndexingResult.PermissionDenied(discovery.message)
+                    is com.example.kitsune.scanner.ChapterDiscoveryResult.ComicDirectoryNotFound ->
+                        return@withContext ComicIndexingResult.ComicDirectoryNotFound
+                    is com.example.kitsune.scanner.ChapterDiscoveryResult.Error ->
+                        return@withContext ComicIndexingResult.Error(
+                            discovery.exception.localizedMessage ?: "Failed listing chapters"
+                        )
+                    is com.example.kitsune.scanner.ChapterDiscoveryResult.Success ->
+                        discovery.chapters
+                }
+
+                // Prime incremental cataloger only for this single comic
+                val existingChapters = chapterDao.getAllByComicId(comicId)
+                    .sortedWith(
+                        Comparator<ChapterEntity> { c1, c2 ->
+                            com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.displayName, c2.displayName)
+                        }.thenComparator { c1, c2 ->
+                            com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
+                        }
+                    )
+                val cachedEntries = mutableMapOf<String, IncrementalCbzCataloger.CachedEntry>()
+                existingChapters.forEachIndexed { index, ch ->
+                    val size = ch.fileSize
+                    val mod = ch.lastModifiedAt
+                    if (ch.isValid && size != null && mod != null) {
+                        val isEarliest = index == 0
+                        val coverPath = comic.coverEntryPath
+                        if (!isEarliest || !coverPath.isNullOrBlank()) {
+                            cachedEntries[ch.relativePath] = IncrementalCbzCataloger.CachedEntry(
+                                fileSize = size,
+                                lastModifiedMillis = mod,
+                                wasValid = true,
+                                cachedResult = buildSynthesizedSuccess(
+                                    cbzRelativePath = ch.relativePath,
+                                    pageCount = ch.pageCount,
+                                    coverEntryPath = if (isEarliest) coverPath else null
+                                )
+                            )
+                        }
+                    }
+                }
+                val scopedCataloger = incrementalCataloger.newScopedInstance()
+                scopedCataloger.updateIndex(cachedEntries)
+
+                val comicIssues = mutableListOf<ComicScanIssue>()
+                val scannedChapters = mutableListOf<ScannedChapter>()
+                for (discovered in discoveredChapters) {
+                    val catalogResult = scopedCataloger.catalogArchive(
+                        cbzRelativePath = discovered.relativePath,
+                        fileMetadata = discovered.entry
+                    )
+                    scannedChapters.add(ScannedChapter(discovered, catalogResult))
+                    when (catalogResult) {
+                        is CbzCatalogResult.Success -> Unit
+                        is CbzCatalogResult.Empty -> comicIssues.add(ComicScanIssue.EmptyChapter(discovered.relativePath))
+                        is CbzCatalogResult.CorruptArchive -> comicIssues.add(ComicScanIssue.CorruptChapter(discovered.relativePath, catalogResult.reason))
+                        is CbzCatalogResult.LimitExceeded -> comicIssues.add(ComicScanIssue.CorruptChapter(discovered.relativePath, catalogResult.reason))
+                        is CbzCatalogResult.Error -> comicIssues.add(ComicScanIssue.ChapterCatalogError(discovered.relativePath, catalogResult.exception))
+                        is CbzCatalogResult.NotFound -> comicIssues.add(ComicScanIssue.ChapterFileNotFound(discovered.relativePath))
+                        is CbzCatalogResult.PermissionDenied -> return@withContext ComicIndexingResult.PermissionDenied(catalogResult.message)
+                        is CbzCatalogResult.RootNotConfigured -> return@withContext ComicIndexingResult.RootNotConfigured
+                    }
+                }
+
+                if (scannedChapters.none { it.isValid }) {
+                    comicIssues.add(ComicScanIssue.NoValidChapters(comic.relativePath))
+                }
+
+                val folderName = comic.relativePath.substringAfterLast('/')
+                val scannedComic = ScannedComic(
+                    folder = com.example.kitsune.scanner.DiscoveredComicFolder(
+                        relativePath = comic.relativePath,
+                        folderName = folderName,
+                        defaultTitle = comic.title,
+                        entry = com.example.kitsune.storage.StorageEntry(
+                            name = folderName,
+                            relativePath = comic.relativePath,
+                            isDirectory = true
+                        ),
+                        type = comic.type,
+                        language = comic.language,
+                        author = comic.author
+                    ),
+                    chapters = scannedChapters,
+                    rejectedFiles = emptyList(),
+                    issues = comicIssues
+                )
+
+                database.withTransaction {
+                    for (sc in scannedChapters) {
+                        chapterDao.upsertByComicAndPath(mapScannedChapterToEntity(comicId, sc))
+                    }
+                    reconcileChapters(comicId, scannedComic)
+                    val newCoverEntryPath = scannedComic.coverEntryPath
+                    if (newCoverEntryPath != null && comic.coverEntryPath != newCoverEntryPath) {
+                        comicDao.upsertByRootAndPath(comic.copy(coverEntryPath = newCoverEntryPath))
+                    }
+                }
+
+                ComicIndexingResult.Success(
+                    validChapterCount = scannedChapters.count { it.isValid },
+                    issues = comicIssues
+                )
+            }
+        }
+    }
+
     override suspend fun releaseCoverFile(file: java.io.File) {
         coverCacheManager.releaseCoverFile(file)
     }
@@ -566,5 +901,7 @@ class DefaultLibraryRepository(
         cbzArchiveProvider.openArchive(chapterId)
 
     override suspend fun ensureComicsDirectory(): com.example.kitsune.storage.StorageResult<com.example.kitsune.storage.StorageEntry> =
-        storageGateway.createDirectory("", "Comics")
+        withContext(ioDispatcher) {
+            storageGateway.createDirectory("", "Comics")
+        }
 }

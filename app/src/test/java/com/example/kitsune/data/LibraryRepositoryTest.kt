@@ -310,14 +310,15 @@ class LibraryRepositoryTest {
     }
 
     @Test
-    fun syncLibrary_emptyComicsDirectory_doesNotDeleteExistingComics() = runTest {
+    fun syncLibrary_validEmptyComicsDirectory_reconcilesAndDeletesExistingComicsInRoot() = runTest {
         fakeScanner.result = makeSuccessResult(listOf(makeScannedComic("Comics/A")))
         repository.syncLibrary(rootUri)
+        assertEquals(1, fakeComicDao.comics.size)
 
         fakeScanner.result = LibraryScanResult.EmptyComicsDirectory
         repository.syncLibrary(rootUri)
 
-        assertEquals(1, fakeComicDao.comics.size)
+        assertEquals(0, fakeComicDao.comics.size)
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -366,7 +367,7 @@ class LibraryRepositoryTest {
         repository.syncLibrary(rootUri)
 
         val comic = fakeComicDao.comics.values.first()
-        assertNull("Cover must be null when Chapter 1 is absent", comic.coverEntryPath)
+        assertEquals("Cover must use earliest valid chapter when Chapter 1 is absent", "page_001.jpg", comic.coverEntryPath)
     }
 
     @Test
@@ -961,6 +962,11 @@ class FakeComicDao : ComicDao {
 
     override suspend fun deleteById(comicId: Long) {
         comics.remove(comicId)
+        notifyChange()
+    }
+
+    override suspend fun deleteByIds(comicIds: List<Long>) {
+        comicIds.forEach { comics.remove(it) }
         notifyChange()
     }
 

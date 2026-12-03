@@ -74,7 +74,7 @@ class CoverExtractorTest {
     }
 
     @Test
-    fun extractCover_missingChapter1_returnsUnavailable_noFallbackToChapter2() = runTest {
+    fun extractCover_noChapter1_usesEarliestAvailableChapter() = runTest {
         val comicId = comicDao.insert(
             ComicEntity(rootUriString = rootUri, relativePath = "Comics/One Piece", title = "One Piece", coverEntryPath = "cover.jpg")
         )
@@ -82,13 +82,14 @@ class CoverExtractorTest {
         chapterDao.insert(
             ChapterEntity(comicId = comicId, relativePath = "Comics/One Piece/Chapter 2.cbz", chapterNumber = 2, displayName = "Chapter 2.cbz", pageCount = 10)
         )
-        val cbzBytes = buildZipArchive(mapOf("cover.jpg" to "ch2_cover".toByteArray()))
+        val ch2Cover = "ch2_cover".toByteArray()
+        val cbzBytes = buildZipArchive(mapOf("cover.jpg" to ch2Cover))
         fakeStorage.addFile("Comics/One Piece/Chapter 2.cbz", cbzBytes)
 
         val result = coverExtractor.extractCover(comicId)
 
-        assertTrue(result is CoverResult.Unavailable)
-        assertEquals("Chapter 1 is missing for comic", (result as CoverResult.Unavailable).reason)
+        assertTrue(result is CoverResult.Success)
+        assertTrue(ch2Cover.contentEquals((result as CoverResult.Success).imageBytes))
     }
 
     @Test
@@ -124,7 +125,7 @@ class CoverExtractorTest {
     }
 
     @Test
-    fun extractCover_emptyCoverEntryPath_returnsUnavailable() = runTest {
+    fun extractCover_emptyCoverEntryPath_noChapters_returnsUnavailable() = runTest {
         val comicId = comicDao.insert(
             ComicEntity(rootUriString = rootUri, relativePath = "Comics/OP", title = "OP", coverEntryPath = null)
         )
@@ -132,7 +133,6 @@ class CoverExtractorTest {
         val result = coverExtractor.extractCover(comicId)
 
         assertTrue(result is CoverResult.Unavailable)
-        assertEquals("No cover entry path recorded for comic", (result as CoverResult.Unavailable).reason)
     }
 
     @Test
@@ -144,7 +144,6 @@ class CoverExtractorTest {
         val result = coverExtractor.extractCover(comicId)
 
         assertTrue(result is CoverResult.Unavailable)
-        assertTrue((result as CoverResult.Unavailable).reason.contains("unsupported extension"))
     }
 
     @Test
@@ -258,7 +257,7 @@ class CoverExtractorTest {
     }
 
     @Test
-    fun extractCover_chapter1ContainsOnlyNonImageEntries_returnsUnavailable_noFallbackToChapter2() = runTest {
+    fun extractCover_chapter1ContainsOnlyNonImageEntries_fallsBackToChapter2() = runTest {
         val comicId = comicDao.insert(
             ComicEntity(rootUriString = rootUri, relativePath = "Comics/One Piece", title = "One Piece", coverEntryPath = null)
         )
@@ -279,7 +278,8 @@ class CoverExtractorTest {
 
         val result = coverExtractor.extractCover(comicId)
 
-        assertTrue("When Chapter 1 has no valid cover entry, extractCover MUST return Unavailable (NO FALLBACK to Chapter 2)", result is CoverResult.Unavailable)
+        assertTrue("When earliest chapter has no valid image, extractCover falls back to next valid chapter", result is CoverResult.Success)
+        assertTrue("valid_jpeg_data".toByteArray().contentEquals((result as CoverResult.Success).imageBytes))
     }
 
     private fun buildZipArchive(entries: Map<String, ByteArray>): ByteArray {

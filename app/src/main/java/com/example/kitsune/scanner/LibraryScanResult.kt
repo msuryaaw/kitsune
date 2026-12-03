@@ -96,6 +96,24 @@ sealed class ComicScanIssue {
         val comicRelativePath: String,
         val exception: Throwable
     ) : ComicScanIssue()
+
+    /** Stage A: Folder has no candidate .cbz files. */
+    data class NoCandidateCbzFiles(
+        val comicRelativePath: String
+    ) : ComicScanIssue()
+
+    /** Stage A: Cover extraction/encoding failed for a comic folder. */
+    data class CoverGenerationError(
+        val comicRelativePath: String,
+        val reason: String
+    ) : ComicScanIssue()
+
+    /** Stage A: Marker creation (.nomedia / .noxml) failed for a comic folder. */
+    data class MarkerCreationError(
+        val comicRelativePath: String,
+        val markerName: String,
+        val reason: String
+    ) : ComicScanIssue()
 }
 
 /**
@@ -124,7 +142,9 @@ data class ScannedComic(
     val folder: DiscoveredComicFolder,
     val chapters: List<ScannedChapter>,
     val rejectedFiles: List<RejectedChapterFile>,
-    val issues: List<ComicScanIssue>
+    val issues: List<ComicScanIssue>,
+    val candidateChapters: List<DiscoveredChapter> = chapters.map { it.discoveredChapter },
+    val isLightweightScan: Boolean = false
 ) {
     /**
      * Title derived from the comic folder.
@@ -152,17 +172,19 @@ data class ScannedComic(
     val relativePath: String get() = folder.relativePath
 
     /**
-     * Returns true if the comic folder has at least one valid readable chapter.
+     * Returns true if the comic folder has at least one valid readable chapter (full scan)
+     * or at least one candidate .cbz file (lightweight Stage A scan).
      */
-    val hasValidChapters: Boolean get() = chapters.any { it.isValid }
+    val hasValidChapters: Boolean
+        get() = if (isLightweightScan) candidateChapters.isNotEmpty() else chapters.any { it.isValid }
 
     /**
-     * Returns Chapter 1 if present.
+     * Returns the earliest valid chapter in natural order, or null if none is valid.
      */
-    val firstChapter: ScannedChapter? get() = chapters.firstOrNull { it.discoveredChapter.chapterNumber == 1 }
+    val firstChapter: ScannedChapter? get() = chapters.firstOrNull { it.isValid }
 
     /**
-     * Path of the cover image entry in Chapter 1, if Chapter 1 is valid and has pages.
+     * Path of the first valid cover image entry in the earliest valid chapter, if available.
      */
     val coverEntryPath: String? get() = (firstChapter?.catalogResult as? CbzCatalogResult.Success)?.pages?.firstOrNull()?.entryPath
 }
@@ -187,7 +209,17 @@ data class ScanSummary(
     val totalCorruptArchivesCount: Int,
     val totalEmptyArchivesCount: Int,
     val totalRejectedFilesCount: Int,
-    val comicsMissingFirstChapterCount: Int
+    val comicsMissingFirstChapterCount: Int,
+    val comicsFoundCount: Int = validComicsCount,
+    val coversGeneratedCount: Int = 0,
+    val coversUpToDateCount: Int = 0,
+    val coversFailedCount: Int = 0,
+    val nomediaCreatedCount: Int = 0,
+    val nomediaAlreadyExistsCount: Int = 0,
+    val nomediaFailedCount: Int = 0,
+    val noxmlCreatedCount: Int = 0,
+    val noxmlAlreadyExistsCount: Int = 0,
+    val noxmlFailedCount: Int = 0
 )
 
 /**
@@ -244,5 +276,11 @@ interface LibraryScanner {
      *    on individual file or chapter errors.
      */
     fun scanLibrary(): LibraryScanResult
+
+    /**
+     * Stage A lightweight scan: discovers comic folders and candidate `.cbz` files
+     * without opening or cataloging full CBZ archives.
+     */
+    fun scanLibraryLightweight(): LibraryScanResult = scanLibrary()
 }
 

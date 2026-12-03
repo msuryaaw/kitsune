@@ -27,6 +27,15 @@ sealed class StorageResult<out T> {
 }
 
 /**
+ * Result of idempotent marker file creation (`.nomedia`, `.noxml`) inside a comic directory.
+ */
+sealed class MarkerEnsureResult {
+    object AlreadyExists : MarkerEnsureResult()
+    object Created : MarkerEnsureResult()
+    data class Failed(val reason: String, val isPermissionDenied: Boolean = false) : MarkerEnsureResult()
+}
+
+/**
  * Central storage access abstraction.
  * Encapsulates SAF/ContentResolver access so domain, scanner, and reader layers
  * never deal with DocumentFile, raw URIs, or assume local filesystem absolute paths.
@@ -79,5 +88,46 @@ interface StorageGateway {
      * Returns the created [StorageEntry].
      */
     fun createFile(parentRelativePath: String = "", fileName: String, mimeType: String = "application/json"): StorageResult<StorageEntry>
+
+    /**
+     * Idempotently ensures an empty marker file named [fileName] exists inside [parentRelativePath].
+     * Does not overwrite existing files and verifies the resulting file name matches [fileName].
+     */
+    fun ensureMarkerFile(parentRelativePath: String, fileName: String): MarkerEnsureResult {
+        val fullRelativePath = StoragePathUtils.combineRelativePath(parentRelativePath, fileName)
+        when (val existing = findEntry(fullRelativePath)) {
+            is StorageResult.Success -> {
+                return if (!existing.data.isDirectory && existing.data.name == fileName) {
+                    MarkerEnsureResult.AlreadyExists
+                } else {
+                    MarkerEnsureResult.Failed("Existing entry at '$fullRelativePath' is not a matching file")
+                }
+            }
+            is StorageResult.PermissionDenied -> {
+                return MarkerEnsureResult.Failed(existing.message, isPermissionDenied = true)
+            }
+            is StorageResult.RootNotConfigured -> {
+                return MarkerEnsureResult.Failed("Root folder not configured")
+            }
+            is StorageResult.Error -> {
+                return MarkerEnsureResult.Failed(existing.exception.localizedMessage ?: "Failed checking marker '$fileName'")
+            }
+            is StorageResult.NotFound -> { /* Proceed to create */ }
+        }
+
+        return when (val created = createFile(parentRelativePath, fileName, "application/octet-stream")) {
+            is StorageResult.Success -> {
+                if (created.data.name == fileName) {
+                    MarkerEnsureResult.Created
+                } else {
+                    MarkerEnsureResult.Failed("Provider renamed '$fileName' to '${created.data.name}'")
+                }
+            }
+            is StorageResult.PermissionDenied -> MarkerEnsureResult.Failed(created.message, isPermissionDenied = true)
+            is StorageResult.NotFound -> MarkerEnsureResult.Failed("Comic folder '$parentRelativePath' not found")
+            is StorageResult.RootNotConfigured -> MarkerEnsureResult.Failed("Root folder not configured")
+            is StorageResult.Error -> MarkerEnsureResult.Failed(created.exception.localizedMessage ?: "Failed creating marker '$fileName'")
+        }
+    }
 }
 

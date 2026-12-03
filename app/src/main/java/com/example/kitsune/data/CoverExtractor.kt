@@ -92,53 +92,131 @@ class CoverExtractor(
      */
     suspend fun extractCover(comicId: Long): CoverResult = withContext(Dispatchers.IO) {
         try {
-            // 1. Fetch ComicEntity
             val comic = comicDao.getById(comicId)
                 ?: return@withContext CoverResult.Unavailable("Comic with ID $comicId not found")
 
-            val coverEntryPath = comic.coverEntryPath
-            if (coverEntryPath.isNullOrBlank()) {
-                return@withContext CoverResult.Unavailable("No cover entry path recorded for comic")
+            val validChapters = chapterDao.getAllByComicId(comicId)
+                .filter { it.isValid && it.pageCount > 0 }
+                .sortedWith(
+                    Comparator<com.example.kitsune.data.entity.ChapterEntity> { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.displayName, c2.displayName)
+                    }.thenComparator { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
+                    }
+                )
+
+            if (validChapters.isEmpty()) {
+                return@withContext CoverResult.Unavailable("No valid chapters available for comic")
             }
 
-            // Validate supported extension
-            if (!DefaultCbzCataloger.isSupportedImageExtension(coverEntryPath)) {
-                return@withContext CoverResult.Unavailable("Cover entry '$coverEntryPath' has unsupported extension")
+            var lastFailureReason = "No valid cover image found"
+            for ((index, chapter) in validChapters.withIndex()) {
+                val targetPath = if (index == 0 && !comic.coverEntryPath.isNullOrBlank() &&
+                    DefaultCbzCataloger.isSupportedImageExtension(comic.coverEntryPath)
+                ) {
+                    comic.coverEntryPath.replace('\\', '/')
+                } else {
+                    findFirstValidImageEntry(chapter.relativePath)
+                }
+
+                if (targetPath.isNullOrBlank()) {
+                    lastFailureReason = "No valid image entry in ${chapter.displayName}"
+                    continue
+                }
+
+                val streamResult = storageGateway.openInputStream(chapter.relativePath)
+                val inputStream = when (streamResult) {
+                    is StorageResult.Success -> streamResult.data
+                    is StorageResult.NotFound -> {
+                        lastFailureReason = "Chapter file not found at ${chapter.relativePath}"
+                        continue
+                    }
+                    is StorageResult.PermissionDenied -> {
+                        return@withContext CoverResult.Unavailable("Permission denied for ${chapter.relativePath}")
+                    }
+                    is StorageResult.RootNotConfigured -> {
+                        return@withContext CoverResult.Unavailable("Root folder not configured")
+                    }
+                    is StorageResult.Error -> {
+                        lastFailureReason = "Storage error: ${streamResult.exception.localizedMessage}"
+                        continue
+                    }
+                }
+
+                val mimeType = inferMimeType(targetPath)
+                val extracted = try {
+                    readSingleEntryFromZip(inputStream, targetPath, mimeType)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    CoverResult.Unavailable("Failed reading ${chapter.displayName}: ${e.localizedMessage}")
+                }
+
+                if (extracted is CoverResult.Success) {
+                    return@withContext extracted
+                } else if (extracted is CoverResult.Unavailable) {
+                    lastFailureReason = extracted.reason
+                }
             }
 
-            // 2. Fetch Chapter 1 (STRICTLY chapterNumber == 1)
-            val chapter1 = chapterDao.getChapterOneByComicId(comicId)
-                ?: return@withContext CoverResult.Unavailable("Chapter 1 is missing for comic")
+            CoverResult.Unavailable(lastFailureReason)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            CoverResult.Unavailable("Unexpected error: ${e.localizedMessage}")
+        }
+    }
 
-            if (!chapter1.isValid) {
-                return@withContext CoverResult.Unavailable("Chapter 1 archive is marked invalid")
-            }
+    /**
+     * Stage A lightweight cover extraction from a candidate `.cbz` archive without requiring
+     * full [ChapterEntity] cataloging in Room.
+     */
+    suspend fun extractFirstImageFromCbz(cbzRelativePath: String): CoverResult = withContext(Dispatchers.IO) {
+        try {
+            val targetPath = findFirstValidImageEntry(cbzRelativePath)
+                ?: return@withContext CoverResult.Unavailable("No valid image entry in $cbzRelativePath")
 
-            // 3. Open Chapter 1 InputStream via StorageGateway
-            val streamResult = storageGateway.openInputStream(chapter1.relativePath)
-            val inputStream = when (streamResult) {
+            val inputStream = when (val streamResult = storageGateway.openInputStream(cbzRelativePath)) {
                 is StorageResult.Success -> streamResult.data
-                is StorageResult.NotFound -> return@withContext CoverResult.Unavailable("Chapter 1 file not found at ${chapter1.relativePath}")
-                is StorageResult.PermissionDenied -> return@withContext CoverResult.Unavailable("Permission denied for ${chapter1.relativePath}")
+                is StorageResult.NotFound -> return@withContext CoverResult.Unavailable("Archive not found at $cbzRelativePath")
+                is StorageResult.PermissionDenied -> return@withContext CoverResult.Unavailable(streamResult.message)
                 is StorageResult.RootNotConfigured -> return@withContext CoverResult.Unavailable("Root folder not configured")
                 is StorageResult.Error -> return@withContext CoverResult.Unavailable("Storage error: ${streamResult.exception.localizedMessage}")
             }
 
-            // 4. Read ZIP entries sequentially until target coverEntryPath is found
-            val normalizedTarget = coverEntryPath.replace('\\', '/')
-            val mimeType = inferMimeType(normalizedTarget)
-
-            readSingleEntryFromZip(inputStream, normalizedTarget, mimeType)
+            val mimeType = inferMimeType(targetPath)
+            readSingleEntryFromZip(inputStream, targetPath, mimeType)
         } catch (ce: CancellationException) {
-            throw ce // Propagate coroutine cancellation!
-        } catch (ze: ZipException) {
-            CoverResult.Unavailable("Corrupt ZIP archive: ${ze.localizedMessage}")
-        } catch (ee: java.io.EOFException) {
-            CoverResult.Unavailable("Truncated ZIP archive: ${ee.localizedMessage}")
-        } catch (ioe: IOException) {
-            CoverResult.Unavailable("I/O error reading cover: ${ioe.localizedMessage}")
+            throw ce
         } catch (e: Exception) {
-            CoverResult.Unavailable("Unexpected error: ${e.localizedMessage}")
+            CoverResult.Unavailable("Failed reading $cbzRelativePath: ${e.localizedMessage}")
+        }
+    }
+
+    private fun findFirstValidImageEntry(chapterRelativePath: String): String? {
+        val streamResult = storageGateway.openInputStream(chapterRelativePath)
+        val inputStream = (streamResult as? StorageResult.Success)?.data ?: return null
+        val candidates = mutableListOf<String>()
+        return try {
+            ZipInputStream(inputStream).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val normalized = entry.name.replace('\\', '/')
+                    if (!entry.isDirectory &&
+                        !normalized.endsWith('/') &&
+                        !DefaultCbzCataloger.isIgnoredMetadataOrJunk(normalized) &&
+                        DefaultCbzCataloger.isSupportedImageExtension(normalized)
+                    ) {
+                        candidates.add(normalized)
+                    }
+                    zis.closeEntry()
+                }
+            }
+            candidates.minWithOrNull(com.example.kitsune.scanner.NaturalOrderComparator)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
         }
     }
 

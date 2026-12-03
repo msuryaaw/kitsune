@@ -1,5 +1,7 @@
 package com.example.kitsune.data
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.example.kitsune.data.dao.ChapterDao
 import com.example.kitsune.data.dao.ComicDao
 import kotlinx.coroutines.CancellationException
@@ -8,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -155,98 +158,204 @@ class CoverCacheManager(
     }
 
     /**
-     * Retrieves or extracts the cover image file for [comicId].
+     * Read-only lookup for an already-generated `cover.jpg` in app-private storage.
+     * Never opens CBZ archives, never accesses SAF, and never writes files.
+     */
+    fun getExistingCoverFile(comicId: Long): File? {
+        val finalCoverFile = File(File(cacheDir, comicId.toString()), "cover.jpg")
+        return if (finalCoverFile.isFile && finalCoverFile.length() > 3 && hasJpegSignature(finalCoverFile)) {
+            finalCoverFile
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Ensures `cover.jpg` is generated for [comicId] if missing or if the earliest valid chapter changed.
+     */
+    suspend fun ensureCoverGenerated(comicId: Long): CoverCacheResult = getCoverFile(comicId)
+
+    /**
+     * Stage A cover generation using lightweight candidate `.cbz` files (no full chapter indexing required).
+     * Preserves any existing valid `cover.jpg` on disk if regeneration fails.
+     */
+    suspend fun ensureCoverGeneratedFromCandidates(
+        comicId: Long,
+        comicRelativePath: String,
+        candidates: List<com.example.kitsune.scanner.DiscoveredChapter>
+    ): CoverCacheResult = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) {
+            return@withContext CoverCacheResult.Unavailable("No candidate CBZ files")
+        }
+
+        val earliest = candidates.first()
+        val rawKey = "${comicId}_${comicRelativePath}_${earliest.relativePath}_${earliest.entry.sizeBytes ?: -1L}_${earliest.entry.lastModifiedMillis ?: -1L}"
+        val fingerprintHash = computeSha256Hex(rawKey)
+
+        val comicDir = File(cacheDir, comicId.toString())
+        val finalCoverFile = File(comicDir, "cover.jpg")
+        val fingerprintFile = File(comicDir, "cover.fingerprint")
+
+        if (finalCoverFile.isFile && finalCoverFile.length() > 3 && hasJpegSignature(finalCoverFile) &&
+            fingerprintFile.isFile && runCatching { fingerprintFile.readText() }.getOrNull() == fingerprintHash
+        ) {
+            return@withContext CoverCacheResult.Hit(finalCoverFile)
+        }
+
+        withComicLock(comicId) {
+            if (finalCoverFile.isFile && finalCoverFile.length() > 3 && hasJpegSignature(finalCoverFile) &&
+                fingerprintFile.isFile && runCatching { fingerprintFile.readText() }.getOrNull() == fingerprintHash
+            ) {
+                return@withComicLock CoverCacheResult.Hit(finalCoverFile)
+            }
+
+            var lastFailure = "No valid cover image found"
+            var encodedJpeg: ByteArray? = null
+            for (candidate in candidates) {
+                when (val extracted = coverExtractor.extractFirstImageFromCbz(candidate.relativePath)) {
+                    is CoverResult.Success -> {
+                        val jpeg = encodeToJpegBytes(extracted.imageBytes)
+                        if (jpeg != null) {
+                            encodedJpeg = jpeg
+                            break
+                        } else {
+                            lastFailure = "Failed to decode or encode cover image from ${candidate.fileName}"
+                        }
+                    }
+                    is CoverResult.Unavailable -> {
+                        lastFailure = extracted.reason
+                    }
+                }
+            }
+
+            val jpegBytes = encodedJpeg
+                ?: return@withComicLock CoverCacheResult.Unavailable(lastFailure)
+
+            if (!comicDir.exists()) comicDir.mkdirs()
+            val tempFile = File(comicDir, "temp_cover_${comicId}_${System.nanoTime()}.tmp")
+            try {
+                FileOutputStream(tempFile).use { fos ->
+                    writeBytesWithCancellationCheck(fos, jpegBytes)
+                }
+
+                if (tempFile.length() != jpegBytes.size.toLong() || !hasJpegSignature(tempFile)) {
+                    if (tempFile.exists()) tempFile.delete()
+                    return@withComicLock CoverCacheResult.Unavailable("Written cover temp file is invalid")
+                }
+
+                val renamed = tempFile.renameTo(finalCoverFile)
+                if (!renamed) {
+                    tempFile.copyTo(finalCoverFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                fingerprintFile.writeText(fingerprintHash)
+                clearLegacyFlatFilesForComic(comicId)
+                CoverCacheResult.Success(finalCoverFile)
+            } catch (ce: CancellationException) {
+                if (tempFile.exists()) tempFile.delete()
+                throw ce
+            } catch (e: Exception) {
+                if (tempFile.exists()) tempFile.delete()
+                CoverCacheResult.Unavailable("Failed writing cover.jpg: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    /**
+     * Retrieves or generates `cover.jpg` for [comicId] in app-private persistent storage (`<coversDir>/<comicId>/cover.jpg`).
      */
     suspend fun getCoverFile(comicId: Long): CoverCacheResult = withContext(Dispatchers.IO) {
         try {
-            // 1. Fetch Comic & Chapter 1 metadata from DB
             val comic = comicDao.getById(comicId)
                 ?: return@withContext CoverCacheResult.Unavailable("Comic with ID $comicId not found")
 
-            val coverEntryPath = comic.coverEntryPath
-            if (coverEntryPath.isNullOrBlank()) {
-                clearStaleCacheForComic(comicId, null)
-                return@withContext CoverCacheResult.Unavailable("No cover entry path recorded for comic")
-            }
+            val validChapters = chapterDao.getAllByComicId(comicId)
+                .filter { it.isValid && it.pageCount > 0 }
+                .sortedWith(
+                    Comparator<com.example.kitsune.data.entity.ChapterEntity> { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.displayName, c2.displayName)
+                    }.thenComparator { c1, c2 ->
+                        com.example.kitsune.scanner.NaturalOrderComparator.compare(c1.relativePath, c2.relativePath)
+                    }
+                )
 
-            val chapter1 = chapterDao.getChapterOneByComicId(comicId)
+            val earliestChapter = validChapters.firstOrNull()
                 ?: run {
                     clearStaleCacheForComic(comicId, null)
-                    return@withContext CoverCacheResult.Unavailable("Chapter 1 missing for comic")
+                    return@withContext CoverCacheResult.Unavailable("No valid chapters available for comic")
                 }
 
-            if (!chapter1.isValid) {
-                clearStaleCacheForComic(comicId, null)
-                return@withContext CoverCacheResult.Unavailable("Chapter 1 archive marked invalid")
-            }
+            val comicDir = File(cacheDir, comicId.toString())
+            val finalCoverFile = File(comicDir, "cover.jpg")
+            val fingerprintFile = File(comicDir, "cover.fingerprint")
 
-            // If metadata is null (storage provider didn't report size/timestamp), fallback to direct extraction without fingerprint cache
-            val fileSize = chapter1.fileSize
-            val lastModified = chapter1.lastModifiedAt
+            val fileSize = earliestChapter.fileSize
+            val lastModified = earliestChapter.lastModifiedAt
             if (fileSize == null || lastModified == null) {
                 return@withContext extractDirectlyWithoutPersistentCache(comicId)
             }
 
-            // 2. Compute SHA-256 Fingerprint Hash & Cache File Path
-            val rawKey = "${comic.id}_${comic.relativePath}_${chapter1.relativePath}_${coverEntryPath}_${fileSize}_${lastModified}"
+            val rawKey = "${comic.id}_${comic.relativePath}_${earliestChapter.relativePath}_${comic.coverEntryPath.orEmpty()}_${fileSize}_${lastModified}"
             val fingerprintHash = computeSha256Hex(rawKey)
-            val ext = resolveExtension(coverEntryPath, null)
-            val finalFileName = "cover_${comicId}_${fingerprintHash}.$ext"
-            val finalCacheFile = File(cacheDir, finalFileName)
 
-            // 3. Fast-Path Cache Hit (no lock needed if file already exists)
-            if (finalCacheFile.isFile && finalCacheFile.length() > 0) {
-                return@withContext CoverCacheResult.Hit(finalCacheFile)
+            // Fast-path hit when cover.jpg exists and fingerprint matches
+            if (finalCoverFile.isFile && finalCoverFile.length() > 3 &&
+                fingerprintFile.isFile && runCatching { fingerprintFile.readText() }.getOrNull() == fingerprintHash
+            ) {
+                return@withContext CoverCacheResult.Hit(finalCoverFile)
             }
 
-            // 4. Cache Miss — Acquire Ref-Counted Per-Comic Lock (Double-Checked Locking)
             withComicLock(comicId) {
-                // Re-check if previous thread created the file while we waited
-                if (finalCacheFile.isFile && finalCacheFile.length() > 0) {
-                    return@withComicLock CoverCacheResult.Hit(finalCacheFile)
+                if (finalCoverFile.isFile && finalCoverFile.length() > 3 &&
+                    fingerprintFile.isFile && runCatching { fingerprintFile.readText() }.getOrNull() == fingerprintHash
+                ) {
+                    return@withComicLock CoverCacheResult.Hit(finalCoverFile)
                 }
 
-                // Extract cover bytes via CoverExtractor
                 when (val extractResult = coverExtractor.extractCover(comicId)) {
                     is CoverResult.Unavailable -> {
-                        CoverCacheResult.Unavailable(extractResult.reason)
+                        if (finalCoverFile.isFile && finalCoverFile.length() > 3) {
+                            CoverCacheResult.Hit(finalCoverFile)
+                        } else {
+                            CoverCacheResult.Unavailable(extractResult.reason)
+                        }
                     }
                     is CoverResult.Success -> {
-                        // Atomic write via temporary file in same cache directory
-                        val tempFile = File(cacheDir, "temp_cover_${comicId}_${System.nanoTime()}.tmp")
+                        val jpegBytes = encodeToJpegBytes(extractResult.imageBytes)
+                            ?: return@withComicLock if (finalCoverFile.isFile && finalCoverFile.length() > 3) {
+                                CoverCacheResult.Hit(finalCoverFile)
+                            } else {
+                                CoverCacheResult.Unavailable("Failed to decode or encode cover image to JPEG")
+                            }
+
+                        if (!comicDir.exists()) comicDir.mkdirs()
+                        val tempFile = File(comicDir, "temp_cover_${comicId}_${System.nanoTime()}.tmp")
                         try {
                             FileOutputStream(tempFile).use { fos ->
-                                writeBytesWithCancellationCheck(fos, extractResult.imageBytes)
+                                writeBytesWithCancellationCheck(fos, jpegBytes)
                             }
 
-                            if (tempFile.length() != extractResult.imageBytes.size.toLong()) {
+                            if (tempFile.length() != jpegBytes.size.toLong() || !hasJpegSignature(tempFile)) {
                                 if (tempFile.exists()) tempFile.delete()
-                                return@withComicLock CoverCacheResult.Unavailable("Written temp file size mismatch")
+                                return@withComicLock CoverCacheResult.Unavailable("Written cover temp file is invalid")
                             }
 
-                            // Commit atomically
-                            val renamed = tempFile.renameTo(finalCacheFile)
+                            val renamed = tempFile.renameTo(finalCoverFile)
                             if (!renamed) {
-                                // Fallback for filesystem move
-                                try {
-                                    tempFile.copyTo(finalCacheFile, overwrite = true)
-                                    tempFile.delete()
-                                } catch (e: Exception) {
-                                    if (tempFile.exists()) tempFile.delete()
-                                    return@withComicLock CoverCacheResult.Unavailable("Failed to commit cache file: ${e.localizedMessage}")
-                                }
+                                tempFile.copyTo(finalCoverFile, overwrite = true)
+                                tempFile.delete()
                             }
 
-                            // Clean up any old stale cache files for this comic
-                            clearStaleCacheForComic(comicId, finalFileName)
-
-                            CoverCacheResult.Success(finalCacheFile)
+                            fingerprintFile.writeText(fingerprintHash)
+                            clearLegacyFlatFilesForComic(comicId)
+                            CoverCacheResult.Success(finalCoverFile)
                         } catch (ce: CancellationException) {
                             if (tempFile.exists()) tempFile.delete()
                             throw ce
                         } catch (e: Exception) {
                             if (tempFile.exists()) tempFile.delete()
-                            CoverCacheResult.Unavailable("Failed writing cache file: ${e.localizedMessage}")
+                            CoverCacheResult.Unavailable("Failed writing cover.jpg: ${e.localizedMessage}")
                         }
                     }
                 }
@@ -255,6 +364,67 @@ class CoverCacheManager(
             throw ce
         } catch (e: Exception) {
             CoverCacheResult.Unavailable("Cache error: ${e.localizedMessage}")
+        }
+    }
+
+    private fun encodeToJpegBytes(rawBytes: ByteArray): ByteArray? {
+        if (isJpegBytes(rawBytes)) {
+            return rawBytes
+        }
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+            if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return null
+            }
+
+            val maxDim = 1200
+            var sampleSize = 1
+            while ((boundsOpts.outWidth / sampleSize) > maxDim || (boundsOpts.outHeight / sampleSize) > maxDim) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                ?: return null
+
+            try {
+                val baos = ByteArrayOutputStream()
+                val compressed = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos)
+                if (!compressed) return null
+                val out = baos.toByteArray()
+                if (isJpegBytes(out)) out else null
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isJpegBytes(bytes: ByteArray): Boolean {
+        return bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+    }
+
+    private fun hasJpegSignature(file: File): Boolean {
+        return try {
+            val header = ByteArray(3)
+            file.inputStream().use { it.read(header) } >= 3 && isJpegBytes(header)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun clearLegacyFlatFilesForComic(comicId: Long) {
+        val prefix = "cover_${comicId}_"
+        val files = cacheDir.listFiles() ?: return
+        for (file in files) {
+            if (file.isFile && file.name.startsWith(prefix)) {
+                try { file.delete() } catch (_: Exception) {}
+            }
         }
     }
 
@@ -323,10 +493,18 @@ class CoverCacheManager(
      * Clears old cache files for [comicId] except [keepFileName].
      */
     fun clearStaleCacheForComic(comicId: Long, keepFileName: String?) {
+        if (keepFileName == null) {
+            val comicDir = File(cacheDir, comicId.toString())
+            if (comicDir.exists()) {
+                try {
+                    comicDir.deleteRecursively()
+                } catch (_: Exception) {}
+            }
+        }
         val prefix = "cover_${comicId}_"
         val files = cacheDir.listFiles() ?: return
         for (file in files) {
-            if (file.name.startsWith(prefix) && file.name != keepFileName) {
+            if (file.isFile && file.name.startsWith(prefix) && file.name != keepFileName) {
                 try {
                     file.delete()
                 } catch (_: Exception) {}
@@ -377,7 +555,7 @@ class CoverCacheManager(
         val files = cacheDir.listFiles() ?: return
         for (file in files) {
             try {
-                file.delete()
+                file.deleteRecursively()
             } catch (_: Exception) {}
         }
     }

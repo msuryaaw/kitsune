@@ -369,9 +369,17 @@ class SafStorageGateway(
                 fileName
             ) ?: return StorageResult.Error(IllegalStateException("Gagal membuat file '$fileName' via SAF"))
 
+            val actualDisplayName = queryDisplayName(newDocUri)
+            if (actualDisplayName != null && actualDisplayName != fileName) {
+                runCatching { DocumentsContract.deleteDocument(resolver, newDocUri) }
+                return StorageResult.Error(
+                    IllegalStateException("DocumentProvider renamed '$fileName' to '$actualDisplayName'")
+                )
+            }
+
             StorageResult.Success(
                 StorageEntry(
-                    name = fileName,
+                    name = actualDisplayName ?: fileName,
                     relativePath = fullRelativePath,
                     isDirectory = false,
                     lastModifiedMillis = System.currentTimeMillis(),
@@ -403,6 +411,22 @@ class SafStorageGateway(
             is RootFolderState.PermissionLost -> StorageResult.PermissionDenied(state.reason)
             is RootFolderState.Inaccessible -> StorageResult.Error(IllegalStateException(state.error))
             is RootFolderState.NotConfigured -> StorageResult.RootNotConfigured
+        }
+    }
+
+    private fun queryDisplayName(docUri: Uri): String? {
+        return try {
+            val projection = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            resolver.query(docUri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

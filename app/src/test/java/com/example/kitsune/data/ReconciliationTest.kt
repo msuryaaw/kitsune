@@ -1,4 +1,4 @@
-﻿package com.example.kitsune.data
+package com.example.kitsune.data
 
 import com.example.kitsune.scanner.CbzCatalogResult
 import com.example.kitsune.scanner.CbzPageEntry
@@ -530,8 +530,9 @@ class ReconciliationTest {
         repository.syncLibrary(rootUri)
 
         val updatedComic = fakeComicDao.comics.values.first()
-        assertNull(
-            "coverEntryPath must be null when Chapter 1 is deleted (no fallback to Chapter 2)",
+        assertEquals(
+            "coverEntryPath must fall back to earliest remaining valid chapter when Chapter 1 is deleted",
+            "page.jpg",
             updatedComic.coverEntryPath
         )
     }

@@ -170,6 +170,12 @@ interface ComicDao {
     suspend fun deleteById(comicId: Long)
 
     /**
+     * Batch-deletes comics by their IDs. Caller should chunk lists larger than SQLite's bind limit.
+     */
+    @Query("DELETE FROM comics WHERE id IN (:comicIds)")
+    suspend fun deleteByIds(comicIds: List<Long>)
+
+    /**
      * Deletes all comics under a specific root. Used when a root is removed or changed.
      */
     @Query("DELETE FROM comics WHERE rootUriString = :rootUri")

@@ -61,8 +61,8 @@ class DatabaseAndScanIntegrityTest {
     }
 
     @Test
-    fun databaseSchemaVersion7_andCreatesAllTablesAndIndices() {
-        assertEquals(7, db.openHelper.readableDatabase.version)
+    fun databaseSchemaVersion8_andCreatesAllTablesAndIndices() {
+        assertEquals(8, db.openHelper.readableDatabase.version)
 
         val cursor = db.openHelper.readableDatabase.query(
             "SELECT name FROM sqlite_master WHERE type='table'"
@@ -80,6 +80,8 @@ class DatabaseAndScanIntegrityTest {
         assertTrue("Table 'app_settings' MUST exist in SQLite master", tables.contains("app_settings"))
         assertTrue("Table 'bookmarks' MUST exist in SQLite master", tables.contains("bookmarks"))
         assertTrue("Table 'comic_bookmark_cross_ref' MUST exist in SQLite master", tables.contains("comic_bookmark_cross_ref"))
+        assertTrue("Table 'categories' MUST exist in SQLite master", tables.contains("categories"))
+        assertTrue("Table 'comic_category_cross_ref' MUST exist in SQLite master", tables.contains("comic_category_cross_ref"))
         assertTrue("Table 'room_master_table' MUST exist in SQLite master", tables.contains("room_master_table"))
     }
 

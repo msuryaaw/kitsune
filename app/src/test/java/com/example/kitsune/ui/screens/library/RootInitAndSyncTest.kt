@@ -56,7 +56,7 @@ class RootInitAndSyncTest {
     }
 
     @Test
-    fun automaticInitialScan_triggersSyncLibrary_whenRootConfigured() = runTest {
+    fun libraryViewModel_doesNotTriggerAutomaticScan_whenRootConfigured() = runTest {
         val fakeRepo = FakeLibraryRepository()
         val fakePrefs = FakeRootFolderPreferences()
         val fakeSettingsRepo = FakeSettingsRepository()
@@ -71,13 +71,12 @@ class RootInitAndSyncTest {
         fakePrefs.setRootUriString(rootUri)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // 3. Verify syncLibrary WAS AUTOMATICALLY TRIGGERED!
-        assertTrue("Setting a valid root URI MUST trigger automatic initial scan syncLibrary", fakeRepo.syncCalls >= 1)
-        assertEquals(rootUri, fakeRepo.syncRootUri)
+        // 3. Verify syncLibrary is NOT automatically triggered (Manual Scan in Settings is sole trigger)
+        assertEquals("Setting a root URI must NOT trigger automatic syncLibrary", 0, fakeRepo.syncCalls)
     }
 
     @Test
-    fun libraryViewModel_createComicsDirectory_createsFolderAndTriggersSync() = runTest {
+    fun libraryViewModel_createComicsDirectory_doesNotTriggerAutoSync() = runTest {
         val fakeRepo = FakeLibraryRepository()
         val fakePrefs = FakeRootFolderPreferences(rootUri)
         val fakeSettingsRepo = FakeSettingsRepository()
@@ -90,6 +89,6 @@ class RootInitAndSyncTest {
         viewModel.createComicsDirectory()
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertTrue("createComicsDirectory MUST trigger library sync", fakeRepo.syncCalls > initialSyncCalls)
+        assertEquals("createComicsDirectory must NOT trigger full library sync", initialSyncCalls, fakeRepo.syncCalls)
     }
 }

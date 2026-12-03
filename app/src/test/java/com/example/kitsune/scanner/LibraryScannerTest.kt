@@ -1,4 +1,4 @@
-﻿package com.example.kitsune.scanner
+package com.example.kitsune.scanner
 
 import com.example.kitsune.storage.FakeStorageGateway
 import com.example.kitsune.storage.StorageEntry
@@ -149,15 +149,12 @@ class LibraryScannerTest {
         assertTrue(result is LibraryScanResult.Success)
         val success = result as LibraryScanResult.Success
 
-        assertEquals(1, success.summary.comicsMissingFirstChapterCount)
+        assertEquals(0, success.summary.comicsMissingFirstChapterCount)
         val naruto = success.comics.first()
         assertTrue(naruto.hasValidChapters)
-        assertNull(naruto.firstChapter)
-        assertNull(naruto.coverEntryPath)
-
-        val missingCh1Issue = naruto.issues.filterIsInstance<ComicScanIssue.MissingFirstChapter>()
-        assertEquals(1, missingCh1Issue.size)
-        assertEquals("Comics/Naruto", missingCh1Issue[0].comicRelativePath)
+        assertEquals("Chapter 2.cbz", naruto.firstChapter?.discoveredChapter?.fileName)
+        assertEquals("page.jpg", naruto.coverEntryPath)
+        assertTrue(naruto.issues.isEmpty())
     }
 
     @Test
@@ -180,7 +177,7 @@ class LibraryScannerTest {
 
         val naruto = success.comics.first()
         assertTrue(naruto.hasValidChapters) // Has chapter 2
-        assertNull(naruto.coverEntryPath) // Chapter 1 corrupt so no cover
+        assertEquals("page.jpg", naruto.coverEntryPath) // Falls back to earliest valid chapter (Chapter 2)
 
         val corruptFirstIssue = naruto.issues.filterIsInstance<ComicScanIssue.CorruptFirstChapter>()
         assertEquals(1, corruptFirstIssue.size)
@@ -207,7 +204,7 @@ class LibraryScannerTest {
 
         val naruto = success.comics.first()
         assertTrue(naruto.hasValidChapters)
-        assertNull(naruto.coverEntryPath)
+        assertEquals("page.jpg", naruto.coverEntryPath) // Falls back to earliest valid chapter (Chapter 2)
 
         val emptyFirstIssue = naruto.issues.filterIsInstance<ComicScanIssue.EmptyFirstChapter>()
         assertEquals(1, emptyFirstIssue.size)
@@ -327,9 +324,10 @@ class LibraryScannerTest {
         val errorIssue = failingComic.issues[0] as ComicScanIssue.ChapterEnumerationError
         assertEquals("Comics/FailingComic", errorIssue.comicRelativePath)
         assertTrue(errorIssue.exception is IOException)
-        assertEquals(1, success.summary.comicsMissingFirstChapterCount)
+        assertEquals(0, success.summary.comicsMissingFirstChapterCount)
         val healthyComic = success.comics.first { it.title == "HealthyComic" }
-        assertTrue(healthyComic.issues.any { it is ComicScanIssue.MissingFirstChapter })
+        assertFalse(healthyComic.hasValidChapters)
+        assertTrue(healthyComic.issues.any { it is ComicScanIssue.NoValidChapters })
     }
 
     @Test

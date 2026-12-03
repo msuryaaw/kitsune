@@ -286,8 +286,12 @@ class IncrementalScanTest {
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 2.cbz", successResult("Comics/OP/Chapter 2.cbz"))
 
         repository.syncLibrary(rootUri)
+        assertEquals("Stage A lightweight scan must make 0 full cataloger calls", 0, trackingCatalogerForIntegration.callCount)
+        val comicId = fakeComicDao.comics.values.first().id
 
-        assertEquals("Initial scan: all 2 chapters must invoke the real cataloger", 2, trackingCatalogerForIntegration.callCount)
+        repository.indexComicChapters(comicId)
+
+        assertEquals("Stage B Comic Detail indexing: all 2 chapters must invoke the real cataloger", 2, trackingCatalogerForIntegration.callCount)
         assertEquals(2, fakeChapterDao.chapters.size)
     }
 
@@ -300,11 +304,13 @@ class IncrementalScanTest {
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 1.cbz", successResult("Comics/OP/Chapter 1.cbz", coverPath = "cover.jpg"))
 
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         val firstScanCalls = trackingCatalogerForIntegration.callCount
-        assertEquals("First scan must catalog the chapter", 1, firstScanCalls)
+        assertEquals("First Stage B indexing must catalog the chapter", 1, firstScanCalls)
 
-        // Re-scan — same file metadata
-        repository.syncLibrary(rootUri)
+        // Re-index — same file metadata
+        repository.indexComicChapters(comicId)
 
         assertEquals(
             "Re-scan with identical metadata: zero additional catalog calls expected",
@@ -324,13 +330,15 @@ class IncrementalScanTest {
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 1.cbz", successResult("Comics/OP/Chapter 1.cbz"))
 
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         val firstScanCalls = trackingCatalogerForIntegration.callCount
 
         // Add Chapter 2 to storage
         fakeStorage.addFile("Comics/OP/Chapter 2.cbz", validCbzBytes, sizeBytes = 1024L, lastModifiedMillis = 20L)
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 2.cbz", successResult("Comics/OP/Chapter 2.cbz"))
 
-        repository.syncLibrary(rootUri)
+        repository.indexComicChapters(comicId)
 
         assertEquals(
             "Re-scan: only Chapter 2 (new) should be cataloged; Chapter 1 (unchanged) must be skipped",
@@ -349,13 +357,15 @@ class IncrementalScanTest {
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 1.cbz", successResult("Comics/OP/Chapter 1.cbz"))
 
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         val firstScanCalls = trackingCatalogerForIntegration.callCount
 
         // Simulate file modification: update storage entry metadata
         fakeStorage.updateFileMetadata("Comics/OP/Chapter 1.cbz", sizeBytes = 1024L, lastModifiedMillis = 99L)
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 1.cbz", successResult("Comics/OP/Chapter 1.cbz", pageCount = 5))
 
-        repository.syncLibrary(rootUri)
+        repository.indexComicChapters(comicId)
 
         assertEquals(
             "Changed metadata: chapter must be re-cataloged",
@@ -378,14 +388,16 @@ class IncrementalScanTest {
             CbzCatalogResult.CorruptArchive("Comics/OP/Chapter 1.cbz", "bad zip"))
 
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         val firstScanCalls = trackingCatalogerForIntegration.callCount
         assertFalse("Chapter must be stored as invalid", fakeChapterDao.chapters.values.first().isValid)
 
-        // Second scan: same metadata, but now file is repaired
+        // Second Stage B indexing: same metadata, but now file is repaired
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 1.cbz",
             successResult("Comics/OP/Chapter 1.cbz", coverPath = "cover.jpg"))
 
-        repository.syncLibrary(rootUri)
+        repository.indexComicChapters(comicId)
 
         assertEquals(
             "Previously-invalid chapter: must be re-cataloged even if metadata matches",
@@ -408,12 +420,14 @@ class IncrementalScanTest {
         )
 
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         val coverAfterFirst = fakeComicDao.comics.values.first().coverEntryPath
-        assertEquals("Cover must be set after first scan", coverPath, coverAfterFirst)
+        assertEquals("Cover must be set after first indexing", coverPath, coverAfterFirst)
         val callsAfterFirst = trackingCatalogerForIntegration.callCount
 
-        // Re-scan: same metadata → Chapter 1 must be skipped (no CBZ I/O)
-        repository.syncLibrary(rootUri)
+        // Re-index: same metadata → Chapter 1 must be skipped (no CBZ I/O)
+        repository.indexComicChapters(comicId)
 
         assertEquals("Re-scan: no additional catalog calls", callsAfterFirst, trackingCatalogerForIntegration.callCount)
         val coverAfterRescan = fakeComicDao.comics.values.first().coverEntryPath
@@ -449,25 +463,26 @@ class IncrementalScanTest {
         ), sizeBytes = 100L, lastModifiedMillis = 1L)
         trackingCatalogerForIntegration.setResult("Comics/A/Chapter 1.cbz", successResult("Comics/A/Chapter 1.cbz"))
 
-        // Sync Root 1: this primes cache for Root 1 (initially empty) and catalogs Chapter 1
+        // Sync Root 1 & Stage B index Comic 1
         repository.syncLibrary(rootUri)
+        val comicId1 = fakeComicDao.comics.values.first { it.rootUriString == rootUri }.id
+        repository.indexComicChapters(comicId1)
         val callsAfterRoot1 = trackingCatalogerForIntegration.callCount
-        assertEquals("Root 1 initial scan must catalog Chapter 1", 1, callsAfterRoot1)
+        assertEquals("Root 1 initial indexing must catalog Chapter 1", 1, callsAfterRoot1)
 
-        // Sync Root 2: Root 2 has identical relativePath, fileSize, and timestamp in storage,
+        // Sync Root 2 & Stage B index Comic 2: Root 2 has identical relativePath, fileSize, and timestamp,
         // but Root 2's DB has NO indexed chapters yet!
-        // primeIncrementalIndex(rootUri2) must clear/replace index with Root 2's data (empty),
-        // so Root 2 must NOT hit the cache from Root 1 and MUST invoke the cataloger delegate.
         repository.syncLibrary(rootUri2)
+        val comicId2 = fakeComicDao.comics.values.first { it.rootUriString == rootUri2 }.id
+        repository.indexComicChapters(comicId2)
         assertEquals(
             "Root 2 must NOT use Root 1 cache even if path and metadata match identical files; delegate must be called",
             callsAfterRoot1 + 1,
             trackingCatalogerForIntegration.callCount
         )
 
-        // Now re-sync Root 1: primeIncrementalIndex(rootUri) re-arms with Root 1's DB data,
-        // and because files are unchanged, it must hit the cache with 0 additional catalog calls.
-        repository.syncLibrary(rootUri)
+        // Now re-index Root 1's comic: index re-armed for Root 1, should skip cataloging.
+        repository.indexComicChapters(comicId1)
         assertEquals(
             "Re-sync Root 1: index re-armed for Root 1, should skip cataloging",
             callsAfterRoot1 + 1,
@@ -484,12 +499,15 @@ class IncrementalScanTest {
         trackingCatalogerForIntegration.setResult("Comics/OP/Chapter 1.cbz", successResult("Comics/OP/Chapter 1.cbz"))
 
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         assertEquals(1, fakeChapterDao.chapters.size)
 
         // Simulate storage permission revoked
         fakeStorage.permissionGranted = false
 
         repository.syncLibrary(rootUri)
+        repository.indexComicChapters(comicId)
 
         assertEquals("Existing chapters must survive a failed scan", 1, fakeChapterDao.chapters.size)
         fakeStorage.permissionGranted = true
@@ -506,8 +524,10 @@ class IncrementalScanTest {
             successResult("Comics/OP/Chapter 1.cbz", coverPath = "real_cover.jpg")
         )
 
-        // Initial scan
+        // Initial scan & Stage B indexing
         repository.syncLibrary(rootUri)
+        val comicId = fakeComicDao.comics.values.first().id
+        repository.indexComicChapters(comicId)
         val initialCalls = trackingCatalogerForIntegration.callCount
         assertEquals(1, initialCalls)
         val comic = fakeComicDao.comics.values.first()
@@ -516,10 +536,10 @@ class IncrementalScanTest {
         // Corrupt/erase the coverEntryPath in the DB to simulate missing/untrusted cover metadata
         fakeComicDao.comics[comic.id] = comic.copy(coverEntryPath = null)
 
-        // Re-scan: Even though fileSize and lastModified match identical files,
+        // Re-index: Even though fileSize and lastModified match identical files,
         // Chapter 1 has no trusted cover in the DB, so it MUST NOT be served from cache.
         // It must invoke the delegate cataloger to recover the genuine cover entry path.
-        repository.syncLibrary(rootUri)
+        repository.indexComicChapters(comicId)
 
         assertEquals(
             "Chapter 1 with missing cover metadata must be re-cataloged by the delegate",

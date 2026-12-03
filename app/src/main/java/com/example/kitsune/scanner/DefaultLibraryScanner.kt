@@ -141,12 +141,6 @@ class DefaultLibraryScanner(
                 if (!hasValidChapters) {
                     comicIssues.add(ComicScanIssue.NoValidChapters(folder.relativePath))
                 }
-
-                val hasFirstChapter = scannedChapters.any { it.discoveredChapter.chapterNumber == 1 }
-                if (!hasFirstChapter) {
-                    comicIssues.add(ComicScanIssue.MissingFirstChapter(folder.relativePath))
-                    comicsMissingFirstChapterCount++
-                }
             }
 
             allIssues.addAll(comicIssues)
@@ -171,6 +165,93 @@ class DefaultLibraryScanner(
             totalEmptyArchivesCount = totalEmptyArchivesCount,
             totalRejectedFilesCount = totalRejectedFilesCount,
             comicsMissingFirstChapterCount = comicsMissingFirstChapterCount
+        )
+
+        return LibraryScanResult.Success(
+            comics = scannedComics,
+            summary = summary,
+            issues = allIssues
+        )
+    }
+
+    /**
+     * Stage A lightweight scan:
+     * Discovers comic folders and candidate `.cbz` files without opening or cataloging CBZ archives.
+     */
+    override fun scanLibraryLightweight(): LibraryScanResult {
+        val foldersResult = comicFolderScanner.discoverComicFolders()
+        val comicFolders = when (foldersResult) {
+            is ComicFolderDiscoveryResult.RootNotConfigured -> return LibraryScanResult.RootNotConfigured
+            is ComicFolderDiscoveryResult.PermissionDenied -> return LibraryScanResult.PermissionDenied(foldersResult.message)
+            is ComicFolderDiscoveryResult.ComicsDirectoryNotFound -> return LibraryScanResult.ComicsDirectoryNotFound
+            is ComicFolderDiscoveryResult.Error -> return LibraryScanResult.Error(foldersResult.exception)
+            is ComicFolderDiscoveryResult.Success -> foldersResult.comicFolders
+        }
+
+        if (comicFolders.isEmpty()) {
+            return LibraryScanResult.EmptyComicsDirectory
+        }
+
+        val scannedComics = mutableListOf<ScannedComic>()
+        val allIssues = mutableListOf<ComicScanIssue>()
+        var totalRejectedFilesCount = 0
+
+        for (folder in comicFolders) {
+            val comicIssues = mutableListOf<ComicScanIssue>()
+            var candidates = emptyList<DiscoveredChapter>()
+            var rejectedFiles = emptyList<RejectedChapterFile>()
+            var listingSucceeded = false
+
+            when (val chapterResult = chapterScanner.scanChapters(folder.relativePath)) {
+                is ChapterDiscoveryResult.RootNotConfigured -> return LibraryScanResult.RootNotConfigured
+                is ChapterDiscoveryResult.PermissionDenied -> return LibraryScanResult.PermissionDenied(chapterResult.message)
+                is ChapterDiscoveryResult.ComicDirectoryNotFound -> {
+                    comicIssues.add(ComicScanIssue.ComicDirectoryMissing(folder.relativePath))
+                }
+                is ChapterDiscoveryResult.Error -> {
+                    comicIssues.add(
+                        ComicScanIssue.ChapterEnumerationError(
+                            comicRelativePath = folder.relativePath,
+                            exception = chapterResult.exception
+                        )
+                    )
+                }
+                is ChapterDiscoveryResult.Success -> {
+                    listingSucceeded = true
+                    candidates = chapterResult.chapters
+                    rejectedFiles = chapterResult.rejectedFiles
+                    totalRejectedFilesCount += rejectedFiles.size
+                }
+            }
+
+            if (listingSucceeded && candidates.isEmpty()) {
+                comicIssues.add(ComicScanIssue.NoCandidateCbzFiles(folder.relativePath))
+            }
+
+            allIssues.addAll(comicIssues)
+            scannedComics.add(
+                ScannedComic(
+                    folder = folder,
+                    chapters = emptyList(),
+                    rejectedFiles = rejectedFiles,
+                    issues = comicIssues,
+                    candidateChapters = candidates,
+                    isLightweightScan = true
+                )
+            )
+        }
+
+        val comicsFoundCount = scannedComics.count { it.candidateChapters.isNotEmpty() }
+        val summary = ScanSummary(
+            totalComicFoldersDiscovered = comicFolders.size,
+            validComicsCount = comicsFoundCount,
+            totalChaptersDiscovered = 0,
+            totalValidChaptersCount = 0,
+            totalCorruptArchivesCount = 0,
+            totalEmptyArchivesCount = 0,
+            totalRejectedFilesCount = totalRejectedFilesCount,
+            comicsMissingFirstChapterCount = 0,
+            comicsFoundCount = comicsFoundCount
         )
 
         return LibraryScanResult.Success(

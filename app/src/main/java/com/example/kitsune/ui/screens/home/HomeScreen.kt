@@ -3,6 +3,7 @@ package com.example.kitsune.ui.screens.home
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +57,7 @@ import coil.request.SuccessResult
 import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.entity.ComicEntity
 import com.example.kitsune.ui.components.KitsuneEmptyState
+import com.example.kitsune.ui.components.KitsuneScreenHeader
 import com.example.kitsune.ui.components.KitsunePrimaryButton
 import com.example.kitsune.ui.components.KitsuneSectionHeading
 import com.example.kitsune.ui.screens.library.CoverUiState
@@ -131,17 +133,7 @@ private fun HomeSuccessContent(
         verticalArrangement = Arrangement.spacedBy(Spacing.extraLarge)
     ) {
         // App Header
-        Column(verticalArrangement = Arrangement.spacedBy(Spacing.extraSmall)) {
-            Text(
-                text = "Kitsune",
-                style = MaterialTheme.typography.headlineMedium
-            )
-            Text(
-                text = "Your offline item library",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        KitsuneScreenHeader(title = "Home")
 
         // Last Read Section
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.medium)) {
@@ -203,7 +195,8 @@ private fun HomeLastReadEmptyCard(
         shape = ComponentShapes.cardLarge,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
-        )
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         KitsuneEmptyState(
             icon = Icons.AutoMirrored.Filled.MenuBook,
@@ -233,7 +226,8 @@ private fun HomeLastReadPopulatedCard(
         shape = ComponentShapes.cardLarge,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
-        )
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier.padding(Spacing.large),
@@ -281,8 +275,13 @@ private fun HomeLastReadPopulatedCard(
                         )
                     }
 
-                    val chapterName = lastRead.chapter?.displayName?.removeSuffix(".cbz")
-                        ?: "Chapter ${progress.lastReadChapterNumber}"
+                    val rawChapterName = lastRead.chapter?.displayName
+                        ?: progress.chapterRelativePath.substringAfterLast('/')
+                    val chapterName = rawChapterName
+                        .let { name ->
+                            if (name.endsWith(".cbz", ignoreCase = true)) name.dropLast(4) else name
+                        }
+                        .ifBlank { "Last Read Chapter" }
 
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -299,7 +298,8 @@ private fun HomeLastReadPopulatedCard(
                             progress = { progressFloat },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp),
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp)),
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
@@ -342,7 +342,8 @@ private fun ShortcutRow(
         shape = ComponentShapes.card,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
-        )
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Row(
             modifier = Modifier
@@ -415,12 +416,7 @@ private fun ComicCoverHomeImage(
     ) {
         var acquiredFile: File? = null
         try {
-            val cacheResult = viewModel.getCoverFile(comic.id)
-            val file = when (cacheResult) {
-                is CoverCacheResult.Hit -> cacheResult.file
-                is CoverCacheResult.Success -> cacheResult.file
-                else -> null
-            }
+            val file = viewModel.getExistingCoverFile(comic.id)
 
             if (file == null || !file.isFile || !file.exists()) {
                 value = CoverDetailUiState.Unavailable

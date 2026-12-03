@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
@@ -36,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,14 +60,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.kitsune.core.RootFolderPreferences
 import com.example.kitsune.core.RootFolderState
 import com.example.kitsune.core.SafStorageHelper
 import com.example.kitsune.data.LibraryRepository
 import com.example.kitsune.data.SettingsRepository
+import com.example.kitsune.scanner.LibraryScanResult
+import com.example.kitsune.ui.components.KitsuneScreenHeader
 import com.example.kitsune.ui.components.KitsuneSectionHeading
 import com.example.kitsune.ui.components.KitsuneSegmentedControl
+import com.example.kitsune.ui.theme.ButtonSizes
+import com.example.kitsune.ui.theme.CardSizes
 import com.example.kitsune.ui.theme.ComponentShapes
+import com.example.kitsune.ui.theme.ControlSizes
+import com.example.kitsune.ui.theme.IconSizes
 import com.example.kitsune.ui.theme.Spacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
@@ -76,87 +86,43 @@ fun SettingsScreen(
     rootFolderPreferences: RootFolderPreferences,
     settingsRepository: SettingsRepository? = null,
     libraryRepository: LibraryRepository? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    viewModel: SettingsViewModel? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // null = initial "Checking" state before SAF access check completes
-    var folderState by remember { mutableStateOf<RootFolderState?>(null) }
-    var operationError by remember { mutableStateOf<String?>(null) }
-    var isVerifying by remember { mutableStateOf(false) }
-    var showReleaseRootDialog by remember { mutableStateOf(false) }
-    var showBookmarkManagerDialog by remember { mutableStateOf(false) }
-
-    // null = not yet loaded from Room; prevents showing wrong default values on first frame
-    val settingsState by (settingsRepository?.observeSettings() ?: flowOf(com.example.kitsune.data.entity.SettingsEntity()))
-        .collectAsStateWithLifecycle(initialValue = null)
+    val resolvedViewModel: SettingsViewModel = viewModel ?: viewModel(
+        factory = SettingsViewModel.Factory(
+            appContext = context.applicationContext,
+            rootFolderPreferences = rootFolderPreferences,
+            settingsRepository = settingsRepository,
+            libraryRepository = libraryRepository
+        )
+    )
+    val folderState by resolvedViewModel.folderState.collectAsStateWithLifecycle()
+    val operationError by resolvedViewModel.operationError.collectAsStateWithLifecycle()
+    val isScanning by resolvedViewModel.isScanning.collectAsStateWithLifecycle()
+    val lastValidComicsCount by resolvedViewModel.lastValidComicsCount.collectAsStateWithLifecycle()
+    val scanStatusMessage by resolvedViewModel.scanStatusMessage.collectAsStateWithLifecycle()
+    val settingsState by resolvedViewModel.settings.collectAsStateWithLifecycle()
     val settingsLoaded = settingsState != null
 
-    suspend fun refreshStatus() {
-        val uriStr = rootFolderPreferences.getRootUriString()
-        if (uriStr == null) {
-            folderState = RootFolderState.NotConfigured
-        } else {
-            val parsedUri = try {
-                Uri.parse(uriStr)
-            } catch (_: Exception) {
-                null
-            }
-
-            if (parsedUri == null) {
-                folderState = RootFolderState.Inaccessible(uriStr, "Invalid URI format.")
-            } else {
-                val result = withContext(Dispatchers.IO) {
-                    SafStorageHelper.checkRootAccess(context, parsedUri)
-                }
-                folderState = result
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        refreshStatus()
-    }
+    var showReleaseRootDialog by remember { mutableStateOf(false) }
+    var showBookmarkManagerDialog by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        operationError = null
         if (result.resultCode == Activity.RESULT_OK) {
             val intent = result.data
             val pickedUri = intent?.data
 
             if (pickedUri == null) {
-                operationError = "Failed to read selected folder: URI unavailable."
+                resolvedViewModel.setPickError("Failed to read selected folder: URI unavailable.")
                 return@rememberLauncherForActivityResult
             }
 
-            val takeResult = SafStorageHelper.takePersistablePermissions(
-                resolver = context.contentResolver,
-                uri = pickedUri,
-                resultIntent = intent
-            )
-
-            takeResult.onSuccess {
-                scope.launch {
-                    val verifiedAccess = withContext(Dispatchers.IO) {
-                        SafStorageHelper.checkRootAccess(context, pickedUri)
-                    }
-                    if (verifiedAccess is RootFolderState.Ready) {
-                        rootFolderPreferences.setRootUriString(pickedUri.toString())
-                        folderState = verifiedAccess
-                        try {
-                            libraryRepository?.ensureComicsDirectory()
-                            libraryRepository?.syncLibrary(pickedUri.toString())
-                        } catch (_: Exception) {}
-                    } else {
-                        operationError = "Permission granted but folder remains inaccessible."
-                        folderState = verifiedAccess
-                    }
-                }
-            }.onFailure { err ->
-                operationError = "Failed to acquire folder read permission: ${err.localizedMessage ?: "Access denied"}. Active folder unchanged."
-            }
+            resolvedViewModel.handlePickedFolder(pickedUri, intent)
         }
     }
 
@@ -171,12 +137,9 @@ fun SettingsScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(Spacing.extraLarge)
     ) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineMedium
-        )
+        KitsuneScreenHeader(title = "Settings")
 
-        // Section 1 — Storage Management
+        // Section 1 — Storage Management (Compact card + Scan action)
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.medium)) {
             KitsuneSectionHeading(title = "Storage Management")
 
@@ -185,101 +148,144 @@ fun SettingsScreen(
                 shape = ComponentShapes.card,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                )
+                ),
+                border = BorderStroke(ControlSizes.borderWidth, MaterialTheme.colorScheme.outline)
             ) {
-                Column(modifier = Modifier.padding(Spacing.large)) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 68.dp),
-                        verticalArrangement = Arrangement.Top
-                    ) {
-                        when (val state = folderState) {
-                            null -> {
-                                Text(
-                                    text = "Status: Verifying storage access…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "Checking folder permission and availability.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
-                            }
-                            is RootFolderState.NotConfigured -> {
-                                Text(
-                                    text = "Status: Root folder not selected.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "Select a 'Kitsune' folder containing a 'Comics' subfolder.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
-                            }
-                            is RootFolderState.PermissionLost -> {
-                                Text(
-                                    text = "Status: Read permission lost or revoked.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Text(
-                                    text = state.reason,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            is RootFolderState.Inaccessible -> {
-                                Text(
-                                    text = "Status: Folder access error.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Text(
-                                    text = state.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            is RootFolderState.Ready -> {
-                                Text(
-                                    text = "Status: Ready (Active access verified)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = "Folder configured in device storage",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
-                            }
-                        }
-
-                        if (operationError != null) {
-                            Spacer(modifier = Modifier.height(Spacing.extraSmall))
+                Column(
+                    modifier = Modifier.padding(CardSizes.standardPadding),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.small)
+                ) {
+                    val displayedCount = lastValidComicsCount
+                    when (val state = folderState) {
+                        null -> {
                             Text(
-                                text = operationError ?: "",
+                                text = "Checking storage access…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        is RootFolderState.NotConfigured -> {
+                            Text(
+                                text = "Root folder not selected",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Select a folder containing your Comics subfolder.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        is RootFolderState.PermissionLost -> {
+                            Text(
+                                text = "Permission lost or revoked",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = state.reason,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        is RootFolderState.Inaccessible -> {
+                            Text(
+                                text = "Folder access error",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = state.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        is RootFolderState.Ready -> {
+                            val summaryLine = when {
+                                isScanning -> "Scanning library…"
+                                scanStatusMessage != null -> scanStatusMessage ?: "Ready"
+                                displayedCount != null -> if (displayedCount == 0) "Ready · No comics found" else "Ready · $displayedCount ${if (displayedCount == 1) "comic" else "comics"}"
+                                else -> "Ready · Active access verified"
+                            }
+                            Text(
+                                text = summaryLine,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (displayedCount != null && operationError != null) {
+                                Text(
+                                    text = "Last valid count: $displayedCount ${if (displayedCount == 1) "comic" else "comics"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(Spacing.medium))
+                    if (operationError != null) {
+                        Text(
+                            text = operationError ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(Spacing.small)
                     ) {
-                        Button(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.small),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { resolvedViewModel.runManualScan() },
+                                enabled = !isScanning && folderState != null && folderState !is RootFolderState.NotConfigured,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = ButtonSizes.defaultHeight)
+                            ) {
+                                if (isScanning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(IconSizes.small),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Scan",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            if (folderState != null && folderState !is RootFolderState.NotConfigured) {
+                                OutlinedButton(
+                                    onClick = { showReleaseRootDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = ButtonSizes.defaultHeight)
+                                ) {
+                                    Text(
+                                        text = "Release",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
                             onClick = {
                                 val openDocTreeIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -292,36 +298,21 @@ fun SettingsScreen(
                                     }
                                 }
                                 launcher.launch(openDocTreeIntent)
-                            }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = ButtonSizes.defaultHeight)
                         ) {
                             Text(
                                 text = if (folderState is RootFolderState.Ready) {
                                     "Change Root Folder"
                                 } else {
                                     "Select Root Folder"
-                                }
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                operationError = null
-                                isVerifying = true
-                                scope.launch {
-                                    refreshStatus()
-                                    isVerifying = false
-                                }
-                            },
-                            enabled = !isVerifying && folderState != null && folderState !is RootFolderState.NotConfigured
-                        ) {
-                            if (isVerifying) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            Text("Recheck Access")
                         }
                     }
 
@@ -329,37 +320,10 @@ fun SettingsScreen(
                         ReleaseRootConfirmationDialog(
                             onConfirm = {
                                 showReleaseRootDialog = false
-                                val currentStr = rootFolderPreferences.getRootUriString()
-                                var releaseFailed = false
-                                if (!currentStr.isNullOrEmpty()) {
-                                    try {
-                                        val uri = Uri.parse(currentStr)
-                                        val releaseResult = SafStorageHelper.releasePersistablePermissions(
-                                            resolver = context.contentResolver,
-                                            uri = uri
-                                        )
-                                        releaseResult.onFailure { err ->
-                                            releaseFailed = true
-                                            operationError = "Warning: Failed to release system permission: ${err.localizedMessage ?: "Unknown error"}"
-                                        }
-                                    } catch (_: Exception) {}
-                                }
-
-                                if (!releaseFailed) {
-                                    rootFolderPreferences.setRootUriString(null)
-                                    scope.launch { refreshStatus() }
-                                }
+                                resolvedViewModel.releaseRootFolder()
                             },
                             onDismiss = { showReleaseRootDialog = false }
                         )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { showReleaseRootDialog = true },
-                        enabled = folderState != null && folderState !is RootFolderState.NotConfigured
-                    ) {
-                        Text("Release Root Folder")
                     }
                 }
             }
@@ -374,7 +338,8 @@ fun SettingsScreen(
                 shape = ComponentShapes.card,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                )
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(
                     modifier = Modifier.padding(Spacing.large),
@@ -495,7 +460,8 @@ fun SettingsScreen(
                 shape = ComponentShapes.card,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                )
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(
                     modifier = Modifier.padding(Spacing.large),
@@ -565,26 +531,22 @@ fun SettingsScreen(
                 shape = ComponentShapes.card,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                )
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Column(modifier = Modifier.padding(Spacing.large)) {
-                    Text(
-                        text = "Collection Management",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(modifier = Modifier.height(Spacing.extraSmall))
-                    Text(
-                        text = "Manage, create, rename, and reorder your Bookmark collections.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(Spacing.medium))
-                    Button(
-                        onClick = { showBookmarkManagerDialog = true }
-                    ) {
-                        Text("Open Bookmark Manager")
+                com.example.kitsune.ui.components.KitsuneSettingRow(
+                    icon = Icons.Default.BookmarkBorder,
+                    title = "Collection Management",
+                    subtitle = "Manage, create, rename, and reorder your Bookmark collections.",
+                    onClick = { showBookmarkManagerDialog = true },
+                    trailingContent = {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Open Bookmark Manager",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                }
+                )
             }
         }
 
@@ -728,7 +690,7 @@ private fun BookmarkManagerDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        .padding(horizontal = CardSizes.standardPadding, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -757,7 +719,8 @@ private fun BookmarkManagerDialog(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.KeyboardArrowUp,
-                                                contentDescription = "Move Up"
+                                                contentDescription = "Move Up",
+                                                modifier = Modifier.size(IconSizes.medium)
                                             )
                                         }
 
@@ -777,7 +740,8 @@ private fun BookmarkManagerDialog(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.KeyboardArrowDown,
-                                                contentDescription = "Move Down"
+                                                contentDescription = "Move Down",
+                                                modifier = Modifier.size(IconSizes.medium)
                                             )
                                         }
 
@@ -786,7 +750,8 @@ private fun BookmarkManagerDialog(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Edit,
-                                                contentDescription = "Rename Collection"
+                                                contentDescription = "Rename Collection",
+                                                modifier = Modifier.size(IconSizes.medium)
                                             )
                                         }
 
@@ -796,7 +761,8 @@ private fun BookmarkManagerDialog(
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
                                                 contentDescription = "Delete Collection",
-                                                tint = MaterialTheme.colorScheme.error
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(IconSizes.medium)
                                             )
                                         }
                                     }
@@ -810,10 +776,16 @@ private fun BookmarkManagerDialog(
 
                 Button(
                     onClick = { showCreateDialog = true },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = ButtonSizes.defaultHeight)
                 ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(IconSizes.small)
+                    )
+                    Spacer(modifier = Modifier.width(ButtonSizes.iconSpacing))
                     Text("Create New Collection")
                 }
             }

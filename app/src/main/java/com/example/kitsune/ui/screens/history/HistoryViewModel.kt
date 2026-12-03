@@ -12,6 +12,7 @@ import com.example.kitsune.scanner.LibraryScanResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
@@ -34,6 +35,11 @@ class HistoryViewModel(
 
     private val eventChannel = Channel<HistoryEvent>(Channel.BUFFERED)
     val eventFlow: Flow<HistoryEvent> = eventChannel.receiveAsFlow()
+    val searchQuery = MutableStateFlow("")
+
+    fun onSearchQueryChanged(query: String) {
+        searchQuery.value = query
+    }
 
     val uiState: StateFlow<HistoryUiState> = rootFolderPreferences
         .observeRootUriString()
@@ -43,20 +49,31 @@ class HistoryViewModel(
             } else {
                 combine(
                     libraryRepository.observeRecentlyReadWithProgressByRoot(rootUri),
-                    libraryRepository.observeLastScanResult()
-                ) { items, scanResult ->
+                    libraryRepository.observeLastScanResult(),
+                    searchQuery
+                ) { items, scanResult, query ->
                     if (scanResult is LibraryScanResult.PermissionDenied) {
                         HistoryUiState.PermissionDenied(scanResult.message)
                     } else if (items.isEmpty()) {
                         HistoryUiState.Empty
                     } else {
-                        val groups = groupHistoryItemsByLocalDate(items)
-                        if (groups.isEmpty()) {
+                        val trimmed = query.trim()
+                        val filtered = if (trimmed.isBlank()) {
+                            items
+                        } else {
+                            items.filter {
+                                it.comic.title.contains(trimmed, ignoreCase = true) ||
+                                    (it.comic.author?.contains(trimmed, ignoreCase = true) == true)
+                            }
+                        }
+                        val groups = groupHistoryItemsByLocalDate(filtered)
+                        if (groups.isEmpty() && trimmed.isBlank()) {
                             HistoryUiState.Empty
                         } else {
                             HistoryUiState.Success(
                                 rootUriString = rootUri,
-                                groups = groups
+                                groups = groups,
+                                searchQuery = query
                             )
                         }
                     }
@@ -145,8 +162,8 @@ class HistoryViewModel(
         }
     }
 
-    suspend fun getCoverFile(comicId: Long): CoverCacheResult =
-        libraryRepository.getCoverFile(comicId)
+    suspend fun getExistingCoverFile(comicId: Long): File? =
+        libraryRepository.getExistingCoverFile(comicId)
 
     suspend fun releaseCoverFile(file: File) {
         libraryRepository.releaseCoverFile(file)

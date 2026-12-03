@@ -18,8 +18,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+import com.example.kitsune.ui.theme.IconContainerSizes
+import com.example.kitsune.ui.theme.IconSizes
+import com.example.kitsune.ui.theme.Spacing
+
 /**
- * Shared empty-state component per Phase 11 UI Implementation Playbook (Section 4.5).
+ * Shared empty-state component with balanced 56dp icon container and 28dp emphasized glyph.
  */
 @Composable
 fun KitsuneEmptyState(
@@ -33,33 +37,24 @@ fun KitsuneEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 24.dp),
+            .padding(horizontal = Spacing.large, vertical = Spacing.extraLarge),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(Spacing.medium)
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.size(112.dp),
-            content = {
-                Box(contentAlignment = Alignment.Center) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(68.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                    }
-                }
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(IconContainerSizes.large)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(IconSizes.emphasized)
+                )
             }
-        )
+        }
         Text(text = title, style = MaterialTheme.typography.titleLarge)
         Text(
             text = message,

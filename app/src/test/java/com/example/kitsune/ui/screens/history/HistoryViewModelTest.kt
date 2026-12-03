@@ -115,6 +115,7 @@ class FakeHistoryLibraryRepository : LibraryRepository {
     override suspend fun removeComicsFromCollection(bookmarkId: Long, comicIds: List<Long>) {}
     override suspend fun toggleComicInCollection(bookmarkId: Long, comicId: Long) {}
     override suspend fun reorderBookmarkCollections(collectionsInOrder: List<BookmarkEntity>) {}
+    override suspend fun isComicCompleted(comicId: Long): Boolean = false
 }
 
 class FakeHistoryRootPrefs(initialRoot: String? = null) : RootFolderPreferences {
@@ -701,13 +702,13 @@ class HistoryViewModelTest {
     }
 
     @Test
-    fun getCoverFile_andReleaseCoverFile_executeWithoutError() = runTest {
+    fun getExistingCoverFile_andReleaseCoverFile_executeWithoutError() = runTest {
         val rootUri = "content://root"
         fakeRootPrefs.rootUriFlow.value = rootUri
         viewModel = HistoryViewModel(fakeRepo, fakeRootPrefs)
 
-        val cacheResult = viewModel.getCoverFile(1L)
-        assertNotNull(cacheResult)
+        val existing = viewModel.getExistingCoverFile(1L)
+        org.junit.Assert.assertNull(existing)
 
         val tempFile = tempFolder.newFile("test_history_cover.tmp")
         viewModel.releaseCoverFile(tempFile)

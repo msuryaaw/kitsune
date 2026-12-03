@@ -23,7 +23,8 @@ sealed interface HistoryUiState {
     object Empty : HistoryUiState
     data class Success(
         val rootUriString: String,
-        val groups: List<HistoryGroup>
+        val groups: List<HistoryGroup>,
+        val searchQuery: String = ""
     ) : HistoryUiState
     data class Error(val message: String) : HistoryUiState
 }

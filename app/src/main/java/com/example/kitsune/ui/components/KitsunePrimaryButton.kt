@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -14,13 +15,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.example.kitsune.ui.theme.ButtonSizes
 import com.example.kitsune.ui.theme.ComponentShapes
+import com.example.kitsune.ui.theme.IconSizes
 import com.example.kitsune.ui.theme.KitsuneTextDisabled
 import com.example.kitsune.ui.theme.Spacing
 
 /**
- * Shared primary action button per Phase 11 & Phase 12 UI Playbook (Section 4.1 & K-34).
- * Features warm orange fill, rounded pill ends (28dp), min height 50dp, and high contrast label.
+ * Shared primary action button per Warm Dark Design System.
+ * Features warm orange fill, rounded pill ends, min height 48dp, and high contrast label.
  */
 @Composable
 fun KitsunePrimaryButton(
@@ -35,7 +38,7 @@ fun KitsunePrimaryButton(
         enabled = enabled,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Spacing.buttonMinHeight),
+            .heightIn(min = ButtonSizes.largeHeight),
         shape = ComponentShapes.button,
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
@@ -43,11 +46,15 @@ fun KitsunePrimaryButton(
             disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
             disabledContentColor = KitsuneTextDisabled
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+        contentPadding = PaddingValues(horizontal = ButtonSizes.largeHorizontalPadding, vertical = 12.dp)
     ) {
         if (leadingIcon != null) {
-            Icon(imageVector = leadingIcon, contentDescription = null)
-            Spacer(modifier = Modifier.width(Spacing.small))
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                modifier = Modifier.size(IconSizes.medium)
+            )
+            Spacer(modifier = Modifier.width(ButtonSizes.iconSpacing))
         }
         Text(text = text, style = MaterialTheme.typography.labelLarge)
     }

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,8 +36,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -90,6 +93,31 @@ fun HistoryScreen(
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var showClearAllDialog by remember { mutableStateOf(false) }
+
+    if (showClearAllDialog && uiState is HistoryUiState.Success) {
+        val rootUri = (uiState as HistoryUiState.Success).rootUriString
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            title = { Text("Clear All History") },
+            text = {
+                Text("Remove all items from your reading history? Your comics, bookmarks, and reading progress will remain intact.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.clearAllHistory(rootUri)
+                    showClearAllDialog = false
+                }) {
+                    Text("Clear All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.eventFlow.collect { event ->
@@ -119,7 +147,17 @@ fun HistoryScreen(
         if (onBackClick != null) {
             com.example.kitsune.ui.components.KitsuneBackToolbar(
                 title = "History",
-                onBack = onBackClick
+                onBack = onBackClick,
+                actions = {
+                    if (uiState is HistoryUiState.Success) {
+                        IconButton(onClick = { showClearAllDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Clear All History"
+                            )
+                        }
+                    }
+                }
             )
         }
         Box(
@@ -151,6 +189,7 @@ fun HistoryScreen(
                 is HistoryUiState.Success -> {
                     HistorySuccessView(
                         groups = state.groups,
+                        searchQuery = state.searchQuery,
                         viewModel = viewModel,
                         onItemClick = { item -> viewModel.onComicClicked(item.comic.id) },
                         onContinueClick = { item -> viewModel.onContinueReadingClicked(item) }
@@ -170,6 +209,7 @@ fun HistoryScreen(
 @Composable
 private fun HistorySuccessView(
     groups: List<HistoryGroup>,
+    searchQuery: String,
     viewModel: HistoryViewModel,
     onItemClick: (ComicWithProgress) -> Unit,
     onContinueClick: (ComicWithProgress) -> Unit,
@@ -191,18 +231,23 @@ private fun HistorySuccessView(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = Spacing.extraLarge),
-        verticalArrangement = Arrangement.spacedBy(Spacing.large)
+        verticalArrangement = Arrangement.spacedBy(Spacing.medium)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.extraSmall)) {
+            com.example.kitsune.ui.components.KitsuneSearchField(
+                value = searchQuery,
+                onValueChange = { viewModel.onSearchQueryChanged(it) },
+                placeholder = "Search reading history"
+            )
+        }
+
+        if (groups.isEmpty() && searchQuery.isNotBlank()) {
+            item {
                 Text(
-                    text = "History",
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                Text(
-                    text = "Right where you left off.",
+                    text = "No history entries matching \"$searchQuery\".",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = Spacing.large)
                 )
             }
         }
@@ -246,89 +291,91 @@ private fun HistoryItemCard(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        shape = ComponentShapes.cardLarge,
+        shape = ComponentShapes.card,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
-        )
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(
-            modifier = Modifier.padding(Spacing.large),
-            verticalArrangement = Arrangement.spacedBy(Spacing.large)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.medium),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.medium)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top
+            Box(
+                modifier = Modifier
+                    .width(64.dp)
+                    .aspectRatio(0.70f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(104.dp)
-                        .aspectRatio(0.70f)
-                ) {
-                    HistoryCoverImage(
-                        comic = item.comic,
-                        viewModel = viewModel
+                HistoryCoverImage(
+                    comic = item.comic,
+                    viewModel = viewModel
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = item.comic.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val progressText = item.progress?.let { p ->
+                    val rawName = p.chapterRelativePath.substringAfterLast('/')
+                    val chTitle = if (rawName.endsWith(".cbz", ignoreCase = true)) rawName.dropLast(4) else rawName
+                    val displayCh = chTitle.ifBlank { "Last Read" }
+                    "$displayCh · Page ${p.pageIndex + 1}"
+                }
+                if (progressText != null) {
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Spacer(modifier = Modifier.width(Spacing.large))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.extraSmall)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = item.comic.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onDeleteClick) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete Comic History",
-                                tint = MaterialTheme.colorScheme.outline
-                            )
-                        }
-                    }
-
-                    val timestamp = item.comic.lastReadAt ?: item.progress?.updatedAt
-                    if (timestamp != null && timestamp > 0L) {
-                        val timeFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
-                        Text(
-                            text = timeFormat.format(Date(timestamp)),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    item.progress?.let { progress ->
-                        val chapterName = "Chapter ${progress.lastReadChapterNumber}"
-                        val pageNumber = progress.pageIndex + 1
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "$chapterName • Page $pageNumber",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                val timestamp = item.comic.lastReadAt ?: item.progress?.updatedAt
+                if (timestamp != null && timestamp > 0L) {
+                    val timeFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
+                    Text(
+                        text = timeFormat.format(Date(timestamp)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            KitsunePrimaryButton(
-                text = "Continue Reading",
-                onClick = onContinueClick,
-                leadingIcon = Icons.Default.PlayArrow
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onDeleteClick) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete Comic History",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledIconButton(
+                    onClick = onContinueClick,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Continue Reading"
+                    )
+                }
+            }
         }
     }
 }
@@ -373,12 +420,7 @@ private fun HistoryCoverImage(
     ) {
         var acquiredFile: File? = null
         try {
-            val cacheResult = viewModel.getCoverFile(comic.id)
-            val file = when (cacheResult) {
-                is CoverCacheResult.Hit -> cacheResult.file
-                is CoverCacheResult.Success -> cacheResult.file
-                else -> null
-            }
+            val file = viewModel.getExistingCoverFile(comic.id)
 
             if (file == null || !file.isFile || !file.exists()) {
                 value = CoverUiState.Unavailable

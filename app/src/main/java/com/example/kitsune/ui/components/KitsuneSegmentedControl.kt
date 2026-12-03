@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.kitsune.ui.theme.ComponentShapes
+import com.example.kitsune.ui.theme.ControlSizes
 import com.example.kitsune.ui.theme.Spacing
 
 /**
@@ -44,7 +45,7 @@ fun <T> KitsuneSegmentedControl(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = Spacing.controlMinHeight)
+                    .heightIn(min = ControlSizes.segmentedHeight)
                     .clip(ComponentShapes.segmentedItem)
                     .clickable(enabled = enabled) { onSelected(value) },
                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer

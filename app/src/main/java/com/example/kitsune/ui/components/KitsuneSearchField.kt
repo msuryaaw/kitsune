@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -22,11 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import com.example.kitsune.ui.theme.ComponentShapes
+import com.example.kitsune.ui.theme.ControlSizes
+import com.example.kitsune.ui.theme.IconSizes
 import com.example.kitsune.ui.theme.Spacing
 
 /**
- * Shared search field per Phase 11 & Phase 12 UI Playbook (Section 4.2 & K-34).
- * Filled warm-brown capsule with search leading icon and optional clear button.
+ * Shared search field per Warm Dark Design System.
+ * Filled warm-brown capsule with 48dp height, 20dp leading icon, and optional clear button.
  */
 @Composable
 fun KitsuneSearchField(
@@ -38,20 +41,21 @@ fun KitsuneSearchField(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Spacing.controlMinHeight),
+            .heightIn(min = ControlSizes.searchFieldHeight),
         shape = ComponentShapes.searchCapsule,
         color = MaterialTheme.colorScheme.surface
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = Spacing.large, vertical = Spacing.small),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "Search",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(IconSizes.medium)
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(Spacing.medium))
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,

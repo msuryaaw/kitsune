@@ -136,13 +136,13 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun getCoverFile_andReleaseCoverFile_executeWithoutError() = runTest {
+    fun getExistingCoverFile_andReleaseCoverFile_executeWithoutError() = runTest {
         val comicDao = db.comicDao()
         val comic = ComicEntity(rootUriString = rootUri, relativePath = "Comics/OnePiece", title = "One Piece")
         val comicId = comicDao.insert(comic)
 
-        val cacheResult = viewModel.getCoverFile(comicId)
-        assertNotNull(cacheResult)
+        val existing = viewModel.getExistingCoverFile(comicId)
+        org.junit.Assert.assertNull(existing)
 
         val tempFile = tempFolder.newFile("test_cover.tmp")
         viewModel.releaseCoverFile(tempFile)

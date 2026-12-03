@@ -75,12 +75,12 @@ class HomeViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Lazily,
             initialValue = HomeUiState.Loading
         )
 
-    suspend fun getCoverFile(comicId: Long): CoverCacheResult =
-        libraryRepository.getCoverFile(comicId)
+    suspend fun getExistingCoverFile(comicId: Long): File? =
+        libraryRepository.getExistingCoverFile(comicId)
 
     suspend fun releaseCoverFile(file: File) {
         libraryRepository.releaseCoverFile(file)

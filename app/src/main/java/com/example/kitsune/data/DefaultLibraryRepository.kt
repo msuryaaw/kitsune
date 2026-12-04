@@ -757,6 +757,17 @@ class DefaultLibraryRepository(
         return LibraryRepository.isComicCompleted(chapters, progress)
     }
 
+    override suspend fun getCompletionMapByRoot(rootUri: String, comicIds: List<Long>): Map<Long, Boolean> {
+        if (comicIds.isEmpty()) return emptyMap()
+        val progressByComic = readingProgressDao.getAllByRoot(rootUri).associateBy { it.comicId }
+        val chaptersByComic = chapterDao.getAllValidByRoot(rootUri).groupBy { it.comicId }
+        return comicIds.associateWith { id ->
+            val progress = progressByComic[id]
+            val chapters = chaptersByComic[id].orEmpty()
+            LibraryRepository.isComicCompleted(chapters, progress)
+        }
+    }
+
     override suspend fun clearHistoryForComic(comicId: Long) {
         comicDao.clearHistoryForComic(comicId)
     }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -132,6 +133,10 @@ fun ContinuousVerticalView(
             }.collect { value = it }
         }
 
+        val knownAspectRatios = androidx.compose.runtime.remember(chapterPageIndex.chapterId) {
+            androidx.compose.runtime.mutableStateMapOf<Int, Float>()
+        }
+
         LazyColumn(
             state = lazyListState,
             modifier = Modifier.fillMaxSize(),
@@ -139,7 +144,8 @@ fun ContinuousVerticalView(
         ) {
             items(
                 items = chapterPageIndex.pages,
-                key = { it.entryName }
+                key = { it.entryName },
+                contentType = { "reader_page" }
             ) { page ->
                 val isVisible = page.pageIndex in visibleIndices
                 ContinuousPageItem(
@@ -148,6 +154,10 @@ fun ContinuousVerticalView(
                     targetWidthPx = parentWidthPx,
                     targetHeightPx = parentHeightPx,
                     pageFit = pageFit,
+                    knownAspectRatio = knownAspectRatios[page.pageIndex] ?: (5f / 7f),
+                    onAspectRatioMeasured = { ratio ->
+                        knownAspectRatios[page.pageIndex] = ratio
+                    },
                     viewModel = viewModel
                 )
             }
@@ -162,6 +172,8 @@ private fun ContinuousPageItem(
     targetWidthPx: Int,
     targetHeightPx: Int,
     pageFit: String,
+    knownAspectRatio: Float,
+    onAspectRatioMeasured: (Float) -> Unit,
     viewModel: ReaderViewModel,
     modifier: Modifier = Modifier
 ) {
@@ -196,7 +208,11 @@ private fun ContinuousPageItem(
             value = PageRenderState.Loading
             when (val decodeResult = viewModel.decodePage(page.pageIndex, targetWidthPx, targetHeightPx)) {
                 is PageDecodeResult.Success -> {
-                    value = PageRenderState.Loaded(decodeResult.bitmap.asImageBitmap())
+                    val bmp = decodeResult.bitmap
+                    if (bmp.height > 0 && bmp.width > 0) {
+                        onAspectRatioMeasured((bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.2f, 3.0f))
+                    }
+                    value = PageRenderState.Loaded(bmp.asImageBitmap())
                 }
                 is PageDecodeResult.ImageCorrupt -> {
                     value = PageRenderState.Corrupt("Header gambar tidak valid atau corrupt: ${decodeResult.message}")
@@ -215,7 +231,14 @@ private fun ContinuousPageItem(
 
         when (val state = renderState) {
             is PageRenderState.Loading -> {
-                CircularProgressIndicator(modifier = Modifier.padding(32.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(knownAspectRatio.coerceIn(0.2f, 3.0f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
             }
             is PageRenderState.Loaded -> {
                 Image(

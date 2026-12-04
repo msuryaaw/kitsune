@@ -53,6 +53,12 @@ class DefaultCbzArchiveProvider(
     /** Tracked total bytes currently spooled or in-flight in reader_spool. */
     private val currentSpooledBytes = AtomicLong(0L)
 
+    /** Coordinated capacity reserved across concurrent in-flight spool operations. */
+    private val inFlightReservedBytes = AtomicLong(0L)
+
+    /** Lock coordinating LRU eviction and concurrent capacity reservations. */
+    private val spoolLock = Any()
+
     init {
         if (!spoolDir.exists()) {
             spoolDir.mkdirs()
@@ -107,16 +113,43 @@ class DefaultCbzArchiveProvider(
             return@withContext CbzArchiveResult.ChapterMissing
         }
 
-        // Validate metadata size before streaming if available
+        // Compute deterministic persistent cache key from chapter + source identity metadata
         val expectedSize = chapter.fileSize ?: 0L
+        val hasTrustworthyIdentity = chapter.fileSize != null && chapter.fileSize > 0L && chapter.lastModifiedAt != null
+        val cacheKey = buildCacheKey(chapter.id, chapter.comicId, chapter.relativePath, chapter.fileSize, chapter.lastModifiedAt)
+        val cachedSpoolFile = File(spoolDir, "spool_cache_${chapterId}_$cacheKey.cbz")
+
+        // 1. Check persistent LRU spool cache hit with source identity & ZIP structure validation
+        if (hasTrustworthyIdentity && isValidCachedArchive(cachedSpoolFile, expectedSize)) {
+            val fitsCap = maxSpoolSizeBytes == null || cachedSpoolFile.length() <= maxSpoolSizeBytes
+            if (fitsCap) {
+                cachedSpoolFile.setLastModified(System.currentTimeMillis())
+                retainSpoolFile(cachedSpoolFile)
+                val handle = CbzArchiveHandle(
+                    chapterId = chapterId,
+                    file = cachedSpoolFile,
+                    onClose = { file -> releaseSpoolFile(file) }
+                )
+                return@withContext CbzArchiveResult.Success(handle)
+            }
+        }
+
+        // Validate metadata size before streaming if available
         maxSpoolSizeBytes?.let { explicitCap ->
             if (expectedSize > explicitCap) {
                 return@withContext CbzArchiveResult.ArchiveTooLarge(explicitCap, expectedSize)
             }
         }
 
-        // Dynamic storage budget & LRU eviction of inactive spool files
-        val admitted = calculateAndEvictUnreferencedFiles(expectedSize)
+        // 2. Reserve capacity atomically across concurrent spools & evict inactive LRU entries if needed
+        var reservedBytes = expectedSize.coerceAtLeast(0L)
+        val admitted = synchronized(spoolLock) {
+            val ok = calculateAndEvictUnreferencedFilesLocked(reservedBytes)
+            if (ok && reservedBytes > 0L) {
+                inFlightReservedBytes.addAndGet(reservedBytes)
+            }
+            ok
+        }
         if (!admitted) {
             val availableBudget = computeDynamicAggregateBudgetBytes()
             return@withContext CbzArchiveResult.SpoolBudgetExceeded(
@@ -126,26 +159,46 @@ class DefaultCbzArchiveProvider(
         }
 
         val relativePath = chapter.relativePath
-        val streamResult = storageGateway.openInputStream(relativePath)
+        val streamResult = try {
+            storageGateway.openInputStream(relativePath)
+        } catch (ce: CancellationException) {
+            releaseReservation(reservedBytes)
+            throw ce
+        } catch (e: Exception) {
+            releaseReservation(reservedBytes)
+            return@withContext CbzArchiveResult.StorageError(e)
+        }
         val inputStream: InputStream = when (streamResult) {
             is StorageResult.Success -> streamResult.data
-            is StorageResult.NotFound -> return@withContext CbzArchiveResult.ChapterMissing
-            is StorageResult.PermissionDenied -> return@withContext CbzArchiveResult.PermissionDenied(streamResult.message)
-            is StorageResult.RootNotConfigured -> return@withContext CbzArchiveResult.ChapterMissing
-            is StorageResult.Error -> return@withContext CbzArchiveResult.StorageError(streamResult.exception)
+            is StorageResult.NotFound -> {
+                releaseReservation(reservedBytes)
+                return@withContext CbzArchiveResult.ChapterMissing
+            }
+            is StorageResult.PermissionDenied -> {
+                releaseReservation(reservedBytes)
+                return@withContext CbzArchiveResult.PermissionDenied(streamResult.message)
+            }
+            is StorageResult.RootNotConfigured -> {
+                releaseReservation(reservedBytes)
+                return@withContext CbzArchiveResult.ChapterMissing
+            }
+            is StorageResult.Error -> {
+                releaseReservation(reservedBytes)
+                return@withContext CbzArchiveResult.StorageError(streamResult.exception)
+            }
         }
 
         val uuid = UUID.randomUUID().toString().replace("-", "").take(8)
         val nano = System.nanoTime()
         val partFile = File(spoolDir, "temp_spool_${chapterId}_${uuid}_$nano.part")
-        val finalFile = File(spoolDir, "spool_${chapterId}_${uuid}_$nano.cbz")
+        val finalFile = if (hasTrustworthyIdentity) {
+            cachedSpoolFile
+        } else {
+            File(spoolDir, "spool_${chapterId}_${uuid}_$nano.cbz")
+        }
 
         var totalWritten = 0L
         try {
-            val initialUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
-            val initialReserve = computeEffectiveReserveBytes(initialUsable)
-            val maxAllowableFromUsable = (initialUsable - initialReserve).coerceAtLeast(0L)
-
             inputStream.use { input ->
                 FileOutputStream(partFile).use { output ->
                     val buffer = ByteArray(8192)
@@ -159,24 +212,53 @@ class DefaultCbzArchiveProvider(
                             if (totalWritten > explicitCap) {
                                 output.flush()
                                 if (partFile.exists()) partFile.delete()
+                                releaseReservation(reservedBytes)
                                 return@withContext CbzArchiveResult.ArchiveTooLarge(explicitCap, totalWritten)
                             }
                         }
 
-                        // Incremental check for unknown-length streams and dynamic disk space changes
-                        val currentTotal = currentSpooledBytes.addAndGet(bytesRead.toLong())
-                        val explicitAggregateCap = maxAggregateSpoolBudgetBytes
-                        val dynamicSpaceExceeded = totalWritten > maxAllowableFromUsable
-                        val explicitCapExceeded = explicitAggregateCap != null && currentTotal > explicitAggregateCap
-                        if (dynamicSpaceExceeded || explicitCapExceeded) {
-                            currentSpooledBytes.addAndGet(-totalWritten)
-                            output.flush()
-                            if (partFile.exists()) partFile.delete()
-                            val reportedBudget = explicitAggregateCap ?: maxAllowableFromUsable
-                            return@withContext CbzArchiveResult.SpoolBudgetExceeded(
-                                reportedBudget,
-                                totalWritten
-                            )
+                        // Coordinate concurrent incremental reservation when stream exceeds pre-reserved size
+                        if (totalWritten > reservedBytes) {
+                            val delta = totalWritten - reservedBytes
+                            val granted = synchronized(spoolLock) {
+                                val currentUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
+                                val currentReserve = computeEffectiveReserveBytes(currentUsable)
+                                val availableSpace = (currentUsable - currentReserve).coerceAtLeast(0L)
+                                val otherInFlight = (inFlightReservedBytes.get() - reservedBytes).coerceAtLeast(0L)
+                                val explicitAggregateCap = maxAggregateSpoolBudgetBytes
+                                val existingSpooled = currentSpooledBytes.get()
+                                val fitsDynamic = (otherInFlight + totalWritten) <= availableSpace
+                                val fitsExplicit = explicitAggregateCap == null || (existingSpooled + otherInFlight + totalWritten) <= explicitAggregateCap
+                                if (!fitsDynamic || !fitsExplicit) {
+                                    calculateAndEvictUnreferencedFilesLocked(totalWritten)
+                                    val recheckUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
+                                    val recheckAvail = (recheckUsable - computeEffectiveReserveBytes(recheckUsable)).coerceAtLeast(0L)
+                                    val recheckSpooled = currentSpooledBytes.get()
+                                    val recheckDynamic = (otherInFlight + totalWritten) <= recheckAvail
+                                    val recheckExplicit = explicitAggregateCap == null || (recheckSpooled + otherInFlight + totalWritten) <= explicitAggregateCap
+                                    if (recheckDynamic && recheckExplicit) {
+                                        inFlightReservedBytes.addAndGet(delta)
+                                        reservedBytes += delta
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    inFlightReservedBytes.addAndGet(delta)
+                                    reservedBytes += delta
+                                    true
+                                }
+                            }
+                            if (!granted) {
+                                output.flush()
+                                if (partFile.exists()) partFile.delete()
+                                releaseReservation(reservedBytes)
+                                val reportedBudget = maxAggregateSpoolBudgetBytes ?: computeDynamicAggregateBudgetBytes()
+                                return@withContext CbzArchiveResult.SpoolBudgetExceeded(
+                                    reportedBudget,
+                                    totalWritten
+                                )
+                            }
                         }
 
                         output.write(buffer, 0, bytesRead)
@@ -185,11 +267,21 @@ class DefaultCbzArchiveProvider(
 
                     if (totalWritten == 0L) {
                         if (partFile.exists()) partFile.delete()
+                        releaseReservation(reservedBytes)
                         return@withContext CbzArchiveResult.StorageError(
                             IllegalStateException("CBZ source file is empty (0 bytes)")
                         )
                     }
                 }
+            }
+
+            // Validate completed ZIP structure before atomic cache registration
+            if (!isValidZipStructure(partFile)) {
+                if (partFile.exists()) partFile.delete()
+                releaseReservation(reservedBytes)
+                return@withContext CbzArchiveResult.StorageError(
+                    IOException("Spooled CBZ archive failed ZIP structure validation")
+                )
             }
 
             // Commit atomically with staging fallback
@@ -218,8 +310,13 @@ class DefaultCbzArchiveProvider(
 
             if (!committed) {
                 if (partFile.exists()) partFile.delete()
+                releaseReservation(reservedBytes)
                 return@withContext CbzArchiveResult.StorageError(IOException("Failed atomic commit to $finalFile"))
             }
+
+            finalFile.setLastModified(System.currentTimeMillis())
+            currentSpooledBytes.addAndGet(totalWritten)
+            releaseReservation(reservedBytes)
 
             // Register active handle reference
             retainSpoolFile(finalFile)
@@ -227,20 +324,54 @@ class DefaultCbzArchiveProvider(
             val handle = CbzArchiveHandle(
                 chapterId = chapterId,
                 file = finalFile,
-                onClose = { fileToDelete ->
-                    releaseSpoolFile(fileToDelete)
+                onClose = { fileToRelease ->
+                    releaseSpoolFile(fileToRelease)
                 }
             )
 
             CbzArchiveResult.Success(handle)
         } catch (ce: CancellationException) {
-            currentSpooledBytes.addAndGet(-totalWritten)
+            releaseReservation(reservedBytes)
             if (partFile.exists()) partFile.delete()
             throw ce
         } catch (e: Exception) {
-            currentSpooledBytes.addAndGet(-totalWritten)
+            releaseReservation(reservedBytes)
             if (partFile.exists()) partFile.delete()
             CbzArchiveResult.StorageError(e)
+        }
+    }
+
+    private fun releaseReservation(bytes: Long) {
+        if (bytes > 0L) {
+            inFlightReservedBytes.updateAndGet { cur -> (cur - bytes).coerceAtLeast(0L) }
+        }
+    }
+
+    private fun buildCacheKey(
+        chapterId: Long,
+        comicId: Long,
+        relativePath: String,
+        fileSize: Long?,
+        lastModifiedAt: Long?
+    ): String {
+        val raw = "${chapterId}_${comicId}_${relativePath}_${fileSize ?: -1L}_${lastModifiedAt ?: -1L}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    private fun isValidCachedArchive(file: File, expectedSize: Long): Boolean {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return false
+        if (expectedSize > 0L && file.length() != expectedSize) return false
+        return isValidZipStructure(file)
+    }
+
+    private fun isValidZipStructure(file: File): Boolean {
+        return try {
+            java.util.zip.ZipFile(file).use { zip ->
+                zip.entries().hasMoreElements()
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -253,14 +384,20 @@ class DefaultCbzArchiveProvider(
         val remaining = ref?.decrementAndGet() ?: 0
         if (remaining <= 0) {
             activeSpoolRefs.remove(file.name)
-            try {
-                if (file.exists() && file.isFile) {
-                    val size = file.length()
-                    if (file.delete()) {
-                        currentSpooledBytes.addAndGet(-size)
+            if (file.name.startsWith("spool_cache_")) {
+                // Keep persistent cache file for instant reopen; update mtime for LRU ordering
+                runCatching { file.setLastModified(System.currentTimeMillis()) }
+            } else {
+                // Non-persistent fallback spool (missing source identity) is removed on close
+                try {
+                    if (file.exists() && file.isFile) {
+                        val size = file.length()
+                        if (file.delete()) {
+                            currentSpooledBytes.updateAndGet { cur -> (cur - size).coerceAtLeast(0L) }
+                        }
                     }
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -270,67 +407,67 @@ class DefaultCbzArchiveProvider(
 
     /**
      * Calculates current aggregate spooled byte usage and performs LRU eviction of unreferenced files.
-     * Returns true if capacity is available for [requiredNewBytes].
+     * Must be called with [spoolLock] held.
      */
-    private fun calculateAndEvictUnreferencedFiles(requiredNewBytes: Long): Boolean {
-        synchronized(spoolDir) {
-            val files = spoolDir.listFiles() ?: return true
-            var activeAndTempBytes = 0L
-            val unreferencedFiles = mutableListOf<File>()
+    private fun calculateAndEvictUnreferencedFilesLocked(requiredNewBytes: Long): Boolean {
+        val files = spoolDir.listFiles() ?: return true
+        var activeAndTempBytes = 0L
+        val unreferencedFiles = mutableListOf<File>()
 
-            for (file in files) {
-                if (!file.isFile) continue
-                if (file.name.startsWith("temp_spool_") || file.name.startsWith("staging_spool_") || isSpoolFileActive(file)) {
-                    activeAndTempBytes += file.length()
-                } else if (file.name.startsWith("spool_")) {
-                    unreferencedFiles.add(file)
-                }
+        for (file in files) {
+            if (!file.isFile) continue
+            if (file.name.startsWith("temp_spool_") || file.name.startsWith("staging_spool_") || isSpoolFileActive(file)) {
+                activeAndTempBytes += file.length()
+            } else if (file.name.startsWith("spool_cache_") || file.name.startsWith("spool_")) {
+                unreferencedFiles.add(file)
             }
-
-            unreferencedFiles.sortBy { it.lastModified() }
-
-            var unreferencedTotal = unreferencedFiles.sumOf { it.length() }
-            val usableNow = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
-            val explicitCap = maxAggregateSpoolBudgetBytes
-            val maxInactiveRetention = ((usableNow + unreferencedTotal) * DYNAMIC_CACHE_FRACTION).toLong()
-
-            for (file in unreferencedFiles) {
-                val currentUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
-                val currentReserve = computeEffectiveReserveBytes(currentUsable)
-                val availableForNew = (currentUsable - currentReserve).coerceAtLeast(0L)
-                val withinExplicitCap = explicitCap == null || (activeAndTempBytes + unreferencedTotal + requiredNewBytes <= explicitCap)
-                val withinDynamicSpace = availableForNew >= requiredNewBytes && unreferencedTotal <= maxInactiveRetention
-                if (withinExplicitCap && withinDynamicSpace) {
-                    break
-                }
-                val size = file.length()
-                if (file.delete()) {
-                    unreferencedTotal -= size
-                }
-            }
-
-            val totalAfterEviction = activeAndTempBytes + unreferencedTotal
-            currentSpooledBytes.set(totalAfterEviction)
-
-            val finalUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
-            val finalReserve = computeEffectiveReserveBytes(finalUsable)
-            val availableForNew = (finalUsable - finalReserve).coerceAtLeast(0L)
-            val fitsExplicitCap = explicitCap == null || (totalAfterEviction + requiredNewBytes <= explicitCap)
-            return fitsExplicitCap && (availableForNew >= requiredNewBytes)
         }
+
+        unreferencedFiles.sortBy { it.lastModified() }
+
+        var unreferencedTotal = unreferencedFiles.sumOf { it.length() }
+        val usableNow = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
+        val explicitCap = maxAggregateSpoolBudgetBytes
+        val maxInactiveRetention = ((usableNow + unreferencedTotal) * DYNAMIC_CACHE_FRACTION).toLong()
+        val otherInFlight = inFlightReservedBytes.get().coerceAtLeast(0L)
+
+        for (file in unreferencedFiles) {
+            val currentUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
+            val currentReserve = computeEffectiveReserveBytes(currentUsable)
+            val availableForNew = (currentUsable - currentReserve).coerceAtLeast(0L)
+            val withinExplicitCap = explicitCap == null || (activeAndTempBytes + unreferencedTotal + otherInFlight + requiredNewBytes <= explicitCap)
+            val withinDynamicSpace = availableForNew >= (otherInFlight + requiredNewBytes) && unreferencedTotal <= maxInactiveRetention
+            if (withinExplicitCap && withinDynamicSpace) {
+                break
+            }
+            val size = file.length()
+            if (file.delete()) {
+                unreferencedTotal -= size
+            }
+        }
+
+        val totalAfterEviction = activeAndTempBytes + unreferencedTotal
+        currentSpooledBytes.set(totalAfterEviction)
+
+        val finalUsable = storageSpaceProvider.usableSpaceBytes(spoolDir).coerceAtLeast(0L)
+        val finalReserve = computeEffectiveReserveBytes(finalUsable)
+        val availableForNew = (finalUsable - finalReserve).coerceAtLeast(0L)
+        val fitsExplicitCap = explicitCap == null || (totalAfterEviction + otherInFlight + requiredNewBytes <= explicitCap)
+        return fitsExplicitCap && (availableForNew >= (otherInFlight + requiredNewBytes))
     }
 
     /**
-     * Cleans up orphaned `.part`, `.tmp` staging, and unreferenced `spool_*` files left over from prior sessions.
+     * Cleans up orphaned `.part`, `.tmp` staging, and legacy unreferenced `spool_*` files from prior sessions,
+     * while preserving valid persistent `spool_cache_*` entries.
      */
     private fun cleanupOrphanedSpoolFilesOnStartup() {
-        synchronized(spoolDir) {
+        synchronized(spoolLock) {
             val files = spoolDir.listFiles() ?: return
             for (file in files) {
                 val isTemp = file.name.startsWith("temp_spool_") || file.name.startsWith("staging_spool_")
-                val isSpool = file.name.startsWith("spool_")
+                val isLegacySpool = file.name.startsWith("spool_") && !file.name.startsWith("spool_cache_")
                 val isPriorSession = file.lastModified() < sessionStartTimeMs
-                if (isTemp || (isSpool && isPriorSession && !isSpoolFileActive(file))) {
+                if (isTemp || (isLegacySpool && isPriorSession && !isSpoolFileActive(file))) {
                     try {
                         file.delete()
                     } catch (_: Exception) {}

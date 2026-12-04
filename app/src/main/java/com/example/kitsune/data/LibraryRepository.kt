@@ -147,6 +147,12 @@ interface LibraryRepository {
      */
     suspend fun isComicCompleted(comicId: Long): Boolean
 
+    /**
+     * Batch-computes K-30 completion status for [comicIds] under [rootUri], eliminating N+1 queries.
+     */
+    suspend fun getCompletionMapByRoot(rootUri: String, comicIds: List<Long>): Map<Long, Boolean> =
+        comicIds.associateWith { isComicCompleted(it) }
+
     companion object {
         /**
          * Pure K-30 completion check shared across screens.

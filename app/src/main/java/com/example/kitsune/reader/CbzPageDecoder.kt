@@ -3,12 +3,18 @@ package com.example.kitsune.reader
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
@@ -70,6 +76,14 @@ class DefaultCbzPageDecoder(
     private var openZipFile: ZipFile? = null
     private val activeOpsCounter = AtomicInteger(0)
     private val handleClosed = AtomicBoolean(false)
+    private val decoderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightLock = Any()
+    private val inFlightDecodes = ConcurrentHashMap<String, InFlightDecode>()
+
+    private data class InFlightDecode(
+        val deferred: Deferred<PageDecodeResult>,
+        val waiters: AtomicInteger = AtomicInteger(0)
+    )
 
     private fun getOrOpenZipFile(archiveFile: File): ZipFile {
         openZipFile?.let { return it }
@@ -134,32 +148,87 @@ class DefaultCbzPageDecoder(
             )
         }
 
+        // Coalesce concurrent identical decode requests via in-flight registry
+        val cacheKey = ReaderPageCache.makeKey(pageIndex, safeWidth, safeHeight)
+        val entry = synchronized(inFlightLock) {
+            val existing = inFlightDecodes[cacheKey]
+            if (existing != null && !existing.deferred.isCancelled && !existing.deferred.isCompleted) {
+                existing.waiters.incrementAndGet()
+                existing
+            } else {
+                val created = InFlightDecode(
+                    deferred = decoderScope.async {
+                        try {
+                            executeDecodeInternal(pageIndex, metadata.entryName, safeWidth, safeHeight)
+                        } finally {
+                            synchronized(inFlightLock) {
+                                inFlightDecodes.remove(cacheKey)
+                            }
+                        }
+                    },
+                    waiters = AtomicInteger(1)
+                )
+                inFlightDecodes[cacheKey] = created
+                created
+            }
+        }
+
+        return@withContext try {
+            entry.deferred.await()
+        } catch (ce: CancellationException) {
+            val remainingWaiters = entry.waiters.decrementAndGet()
+            if (remainingWaiters <= 0) {
+                synchronized(inFlightLock) {
+                    if (entry.waiters.get() <= 0) {
+                        inFlightDecodes.remove(cacheKey, entry)
+                        entry.deferred.cancel()
+                    }
+                }
+            }
+            throw ce
+        }
+    }
+
+    private suspend fun executeDecodeInternal(
+        pageIndex: Int,
+        entryName: String,
+        safeWidth: Int,
+        safeHeight: Int
+    ): PageDecodeResult {
+        // Re-check cache in case a racing request just populated it
+        pageCache.get(pageIndex, safeWidth, safeHeight)?.let { cachedBitmap ->
+            return PageDecodeResult.Success(
+                pageIndex = pageIndex,
+                bitmap = cachedBitmap,
+                width = cachedBitmap.width,
+                height = cachedBitmap.height
+            )
+        }
+
         // Increment active operations counter
         activeOpsCounter.incrementAndGet()
 
-        try {
+        return try {
             val isClosedAfterIncrement = synchronized(stateLock) {
                 state != State.OPEN
             }
             if (isClosedAfterIncrement) {
-                return@withContext PageDecodeResult.ArchiveClosed
+                return PageDecodeResult.ArchiveClosed
             }
 
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
 
             val archiveFile = archiveHandle.file
             if (!archiveFile.exists()) {
-                return@withContext PageDecodeResult.Error(
+                return PageDecodeResult.Error(
                     IllegalStateException("File spooled archive tidak ditemukan di disk")
                 )
             }
 
-            val entryName = metadata.entryName
-
             val decodedResult = try {
                 val zip = getOrOpenZipFile(archiveFile)
                 val entry = zip.getEntry(entryName)
-                    ?: return@withContext PageDecodeResult.PageNotFound(pageIndex)
+                    ?: return PageDecodeResult.PageNotFound(pageIndex)
 
                 // 1. Decode bounds first
                 val options = BitmapFactory.Options().apply {
@@ -248,6 +317,10 @@ class DefaultCbzPageDecoder(
             if (state == State.OPEN) {
                 state = State.CLOSING
                 pageCache.clear()
+                synchronized(inFlightLock) {
+                    inFlightDecodes.clear()
+                }
+                decoderScope.cancel()
                 if (activeOpsCounter.get() == 0) {
                     shouldCloseHandle = true
                 }

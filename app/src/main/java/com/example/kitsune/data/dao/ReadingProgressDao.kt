@@ -47,5 +47,15 @@ interface ReadingProgressDao {
      */
     @Query("SELECT * FROM reading_progress ORDER BY updatedAt DESC")
     suspend fun getAll(): List<ReadingProgressEntity>
+
+    /**
+     * Batch-retrieves all reading progress records for comics belonging to [rootUri] in a single query.
+     */
+    @Query(
+        "SELECT rp.* FROM reading_progress rp " +
+            "INNER JOIN comics c ON rp.comicId = c.id " +
+            "WHERE c.rootUriString = :rootUri"
+    )
+    suspend fun getAllByRoot(rootUri: String): List<ReadingProgressEntity>
 }
 

@@ -92,10 +92,11 @@ class CbzArchiveProviderTest {
         assertEquals(zipBytes.size.toLong(), handle.file.length())
         assertEquals(zipBytes.toList(), handle.file.readBytes().toList())
 
-        // Close handle
+        // Close handle -> persistent LRU cache retained, active lease released
         handle.close()
         assertTrue("Handle must be marked closed", handle.isClosed)
-        assertFalse("Spooled file must be deleted when handle is closed", handle.file.exists())
+        assertFalse("Active spool lease must be released when handle is closed", provider.isSpoolFileActive(handle.file))
+        assertTrue("Persistent cache file must be retained for reuse after handle closes", handle.file.exists())
     }
 
     @Test
@@ -117,7 +118,8 @@ class CbzArchiveProviderTest {
         handle.close() // Second call must be idempotent no-op
         handle.close()
 
-        assertFalse("Spooled file must remain deleted on repeated close", handle.file.exists())
+        assertTrue("Handle must remain closed on repeated close", handle.isClosed)
+        assertFalse("Active lease must remain released on repeated close", provider.isSpoolFileActive(handle.file))
     }
 
     @Test
@@ -295,13 +297,14 @@ class CbzArchiveProviderTest {
         // Handle 1 MUST remain active and its file MUST NOT be deleted
         assertTrue("Active handle 1 file must NOT be deleted by budget rejection", handle1.file.exists())
 
-        // Close handle 1 -> frees capacity
+        // Close handle 1 -> releases active lease; retained in LRU cache until Request 2 needs space
         handle1.close()
-        assertFalse("Handle 1 file is deleted when closed", handle1.file.exists())
+        assertFalse("Handle 1 lease must be released on close", smallBudgetProvider.isSpoolFileActive(handle1.file))
 
-        // Request 2 can now succeed!
+        // Request 2 can now succeed by evicting inactive handle 1 file via LRU!
         val res2Retry = smallBudgetProvider.openArchive(ch2Id)
-        assertTrue("Request 2 succeeds after handle 1 capacity is released", res2Retry is CbzArchiveResult.Success)
+        assertTrue("Request 2 succeeds after handle 1 lease is released and LRU-evicted", res2Retry is CbzArchiveResult.Success)
+        assertFalse("Inactive handle 1 file is LRU-evicted when Request 2 needs budget", handle1.file.exists())
         (res2Retry as CbzArchiveResult.Success).handle.close()
     }
 

@@ -47,6 +47,16 @@ interface ChapterDao {
     suspend fun getAllByComicId(comicId: Long): List<ChapterEntity>
 
     /**
+     * Batch-retrieves all valid chapters for comics belonging to [rootUri] in a single query.
+     */
+    @Query(
+        "SELECT ch.* FROM chapters ch " +
+            "INNER JOIN comics c ON ch.comicId = c.id " +
+            "WHERE c.rootUriString = :rootUri AND ch.isValid = 1"
+    )
+    suspend fun getAllValidByRoot(rootUri: String): List<ChapterEntity>
+
+    /**
      * Retrieves Chapter 1 for a given comic, or null if Chapter 1 is missing/not indexed.
      */
     @Query("SELECT * FROM chapters WHERE comicId = :comicId AND chapterNumber = 1 LIMIT 1")

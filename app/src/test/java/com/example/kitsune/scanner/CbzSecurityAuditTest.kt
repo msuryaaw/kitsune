@@ -110,6 +110,7 @@ class CbzSecurityAuditTest {
         val dummyChapterDao = object : ChapterDao {
             override fun observeChaptersByComicId(comicId: Long) = kotlinx.coroutines.flow.flowOf(emptyList<com.example.kitsune.data.entity.ChapterEntity>())
             override suspend fun getAllByComicId(comicId: Long) = emptyList<com.example.kitsune.data.entity.ChapterEntity>()
+            override suspend fun getAllValidByRoot(rootUri: String) = emptyList<com.example.kitsune.data.entity.ChapterEntity>()
             override suspend fun getById(chapterId: Long): com.example.kitsune.data.entity.ChapterEntity {
                 return com.example.kitsune.data.entity.ChapterEntity(id = chapterId, comicId = 1L, relativePath = "Comics/Test/Huge.cbz", chapterNumber = 1, displayName = "Huge.cbz", pageCount = 10, fileSize = 500 * 1024 * 1024L + 100L)
             }
@@ -155,6 +156,7 @@ class CbzSecurityAuditTest {
         val dummyChapterDao = object : ChapterDao {
             override fun observeChaptersByComicId(comicId: Long) = kotlinx.coroutines.flow.flowOf(emptyList<com.example.kitsune.data.entity.ChapterEntity>())
             override suspend fun getAllByComicId(comicId: Long) = emptyList<com.example.kitsune.data.entity.ChapterEntity>()
+            override suspend fun getAllValidByRoot(rootUri: String) = emptyList<com.example.kitsune.data.entity.ChapterEntity>()
             override suspend fun getById(chapterId: Long): com.example.kitsune.data.entity.ChapterEntity? {
                 return if (chapterId == 1L) chapter1 else chapter2
             }

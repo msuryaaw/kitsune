@@ -1004,6 +1004,9 @@ open class FakeChapterDao : ChapterDao {
     override suspend fun getAllByComicId(comicId: Long): List<ChapterEntity> =
         chapters.values.filter { it.comicId == comicId }.sortedBy { it.chapterNumber }
 
+    override suspend fun getAllValidByRoot(rootUri: String): List<ChapterEntity> =
+        chapters.values.filter { it.isValid }
+
     override suspend fun countByComicId(comicId: Long): Int =
         chapters.values.count { it.comicId == comicId }
 
@@ -1060,6 +1063,9 @@ class FakeReadingProgressDao : ReadingProgressDao {
 
     override suspend fun getAll(): List<ReadingProgressEntity> =
         progressMap.values.sortedByDescending { it.updatedAt }
+
+    override suspend fun getAllByRoot(rootUri: String): List<ReadingProgressEntity> =
+        progressMap.values.toList()
 }
 
 /**

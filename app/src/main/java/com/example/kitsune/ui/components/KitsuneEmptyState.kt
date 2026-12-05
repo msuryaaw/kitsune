@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+import com.example.kitsune.ui.theme.ComponentShapes
 import com.example.kitsune.ui.theme.IconContainerSizes
 import com.example.kitsune.ui.theme.IconSizes
 import com.example.kitsune.ui.theme.Spacing
@@ -42,7 +43,7 @@ fun KitsuneEmptyState(
         verticalArrangement = Arrangement.spacedBy(Spacing.medium)
     ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = ComponentShapes.cardLarge,
             color = MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.size(IconContainerSizes.large)
         ) {

@@ -94,7 +94,7 @@ fun KitsuneSettingRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = ComponentShapes.segmentedItem,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(IconContainerSizes.medium)
             ) {

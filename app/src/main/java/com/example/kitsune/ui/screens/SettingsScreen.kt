@@ -132,13 +132,16 @@ fun SettingsScreen(
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .padding(
-                horizontal = Spacing.screenHorizontalPadding,
-                vertical = Spacing.screenVerticalPadding
-            ),
-        verticalArrangement = Arrangement.spacedBy(Spacing.extraLarge)
+                start = Spacing.screenHorizontalPadding,
+                end = Spacing.screenHorizontalPadding,
+                top = Spacing.small,
+                bottom = Spacing.screenVerticalPadding
+            )
     ) {
         KitsuneScreenHeader(title = "Settings")
+        Spacer(modifier = Modifier.height(Spacing.large))
 
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.extraLarge)) {
         // Section 1 — Storage Management (Compact card + Scan action)
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.medium)) {
             KitsuneSectionHeading(title = "Storage Management")
@@ -549,6 +552,7 @@ fun SettingsScreen(
                 )
             }
         }
+        }
 
         if (showBookmarkManagerDialog) {
             BookmarkManagerDialog(
@@ -652,6 +656,9 @@ private fun BookmarkManagerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text("Bookmark Manager") },
         text = {
             Column(

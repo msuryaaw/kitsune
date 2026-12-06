@@ -154,7 +154,7 @@ class Phase13ComprehensiveTest {
         val spoolDir = tempFolder.newFolder("dynamic_spool")
         val usable = MutableSpaceProvider(usableBytes = 200L * 1024L * 1024L)
         val gateway = InMemoryStorageGateway()
-        val payload = ByteArray(1024 * 64) { 0x42 }
+        val payload = createZipBytes(listOf("01.png" to ByteArray(1024 * 64) { 0x42 }))
         gateway.files["Comics/A/ch1.cbz"] = payload
         gateway.files["Comics/A/ch2.cbz"] = payload
 
@@ -355,6 +355,7 @@ class Phase13ComprehensiveTest {
         override suspend fun getByComicAndPath(comicId: Long, relativePath: String): ChapterEntity? =
             list.firstOrNull { it.comicId == comicId && it.relativePath == relativePath }
         override suspend fun getAllByComicId(comicId: Long): List<ChapterEntity> = list.filter { it.comicId == comicId }
+        override suspend fun getAllValidByRoot(rootUri: String): List<ChapterEntity> = list.filter { it.isValid }
         override suspend fun getChapterOneByComicId(comicId: Long): ChapterEntity? =
             list.firstOrNull { it.comicId == comicId && it.chapterNumber == 1 }
         override suspend fun countByComicId(comicId: Long): Int = list.count { it.comicId == comicId }

@@ -6,6 +6,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,6 +75,7 @@ import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.entity.ChapterEntity
 import com.example.kitsune.data.entity.ComicEntity
 import com.example.kitsune.data.entity.ReadingProgressEntity
+import com.example.kitsune.ui.components.KitsuneBackToolbar
 import com.example.kitsune.ui.components.KitsunePrimaryButton
 import com.example.kitsune.ui.components.KitsuneSectionHeading
 import com.example.kitsune.ui.screens.library.CoverUiState
@@ -142,45 +144,37 @@ fun ComicDetailScreen(
         )
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = { Text("Comic Detail") },
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(
+                horizontal = Spacing.screenHorizontalPadding,
+                vertical = Spacing.screenVerticalPadding
+            )
+    ) {
+        KitsuneBackToolbar(
+            title = "Comic Detail",
+            onBack = onBackClick,
+            actions = {
+                val state = uiState
+                if (state is ComicDetailUiState.Success) {
+                    val inAnyCollection = comicCollections.isNotEmpty()
+                    IconButton(onClick = { showCollectionPicker = true }) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
+                            imageVector = if (inAnyCollection) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = if (inAnyCollection) "Manage Bookmark Collections" else "Add to Bookmark Collection",
+                            tint = if (inAnyCollection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                },
-                actions = {
-                    val state = uiState
-                    if (state is ComicDetailUiState.Success) {
-                        val inAnyCollection = comicCollections.isNotEmpty()
-                        IconButton(onClick = { showCollectionPicker = true }) {
-                            Icon(
-                                imageVector = if (inAnyCollection) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = if (inAnyCollection) "Manage Bookmark Collections" else "Add to Bookmark Collection",
-                                tint = if (inAnyCollection) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
                 }
-            )
-        }
-    ) { innerPadding ->
+            }
+        )
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(
-                    horizontal = Spacing.screenHorizontalPadding,
-                    vertical = Spacing.screenVerticalPadding
-                )
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(top = Spacing.small)
         ) {
             when (val state = uiState) {
                 is ComicDetailUiState.Loading -> {

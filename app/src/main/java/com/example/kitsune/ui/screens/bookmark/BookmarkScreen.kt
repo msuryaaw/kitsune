@@ -86,49 +86,73 @@ fun BookmarkScreen(
         )
     }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(16.dp)
+            .padding(
+                start = Spacing.screenHorizontalPadding,
+                end = Spacing.screenHorizontalPadding,
+                top = Spacing.small,
+                bottom = Spacing.screenVerticalPadding
+            )
     ) {
-        when (val state = uiState) {
-            is BookmarkLandingUiState.Loading -> {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+        KitsuneScreenHeader(
+            title = "Bookmarks",
+            actions = {
+                IconButton(onClick = { showCreateDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Create Collection",
+                        modifier = Modifier.size(IconSizes.large)
+                    )
+                }
             }
-            is BookmarkLandingUiState.RootNotConfigured -> {
-                BookmarkRootNotConfiguredView(
-                    onNavigateToSettings = onNavigateToSettings,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-            is BookmarkLandingUiState.PermissionDenied -> {
-                BookmarkPermissionDeniedView(
-                    message = state.message,
-                    onNavigateToSettings = onNavigateToSettings,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-            is BookmarkLandingUiState.EmptyNoCollections -> {
-                BookmarkEmptyNoCollectionsView(
-                    onCreateCollectionClick = { showCreateDialog = true },
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-            is BookmarkLandingUiState.Success -> {
-                BookmarkLandingSuccessView(
-                    collections = state.collections,
-                    itemCounts = state.itemCounts,
-                    viewModel = viewModel,
-                    onCollectionClick = onCollectionClick,
-                    onCreateCollectionClick = { showCreateDialog = true }
-                )
-            }
-            is BookmarkLandingUiState.Error -> {
-                BookmarkErrorView(
-                    message = state.message,
-                    modifier = Modifier.align(Alignment.Center)
-                )
+        )
+        Spacer(modifier = Modifier.height(Spacing.large))
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when (val state = uiState) {
+                is BookmarkLandingUiState.Loading -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+                is BookmarkLandingUiState.RootNotConfigured -> {
+                    BookmarkRootNotConfiguredView(
+                        onNavigateToSettings = onNavigateToSettings,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                is BookmarkLandingUiState.PermissionDenied -> {
+                    BookmarkPermissionDeniedView(
+                        message = state.message,
+                        onNavigateToSettings = onNavigateToSettings,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                is BookmarkLandingUiState.EmptyNoCollections -> {
+                    BookmarkEmptyNoCollectionsView(
+                        onCreateCollectionClick = { showCreateDialog = true },
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                is BookmarkLandingUiState.Success -> {
+                    BookmarkLandingSuccessView(
+                        collections = state.collections,
+                        itemCounts = state.itemCounts,
+                        viewModel = viewModel,
+                        onCollectionClick = onCollectionClick
+                    )
+                }
+                is BookmarkLandingUiState.Error -> {
+                    BookmarkErrorView(
+                        message = state.message,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
             }
         }
     }
@@ -140,23 +164,9 @@ private fun BookmarkLandingSuccessView(
     itemCounts: Map<Long, Int>,
     viewModel: BookmarkViewModel,
     onCollectionClick: (Long) -> Unit,
-    onCreateCollectionClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
-        KitsuneScreenHeader(
-            title = "Bookmarks",
-            actions = {
-                IconButton(onClick = onCreateCollectionClick) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Create Collection",
-                        modifier = Modifier.size(IconSizes.large)
-                    )
-                }
-            }
-        )
-        Spacer(modifier = Modifier.height(Spacing.medium))
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -205,7 +215,7 @@ fun BookmarkCollectionCard(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.medium)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = com.example.kitsune.ui.theme.ComponentShapes.segmentedItem,
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.size(IconContainerSizes.medium)
                 ) {
@@ -256,6 +266,9 @@ fun CreateBookmarkCollectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text("Create Collection") },
         text = {
             Column {
@@ -312,6 +325,9 @@ fun RenameBookmarkCollectionDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text("Rename Collection") },
         text = {
             Column {
@@ -365,6 +381,9 @@ fun DeleteBookmarkCollectionConfirmationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         title = { Text("Delete Collection") },
         text = {
             Text("Are you sure you want to delete collection '${collection.name}'? Items in this collection will NOT be deleted from device storage.")

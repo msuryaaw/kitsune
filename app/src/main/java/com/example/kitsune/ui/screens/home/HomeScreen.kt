@@ -127,14 +127,17 @@ private fun HomeSuccessContent(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(
-                horizontal = Spacing.screenHorizontalPadding,
-                vertical = Spacing.screenVerticalPadding
-            ),
-        verticalArrangement = Arrangement.spacedBy(Spacing.extraLarge)
+                start = Spacing.screenHorizontalPadding,
+                end = Spacing.screenHorizontalPadding,
+                top = Spacing.small,
+                bottom = Spacing.screenVerticalPadding
+            )
     ) {
         // App Header
         KitsuneScreenHeader(title = "Home")
+        Spacer(modifier = Modifier.height(Spacing.large))
 
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.extraLarge)) {
         // Last Read Section
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.medium)) {
             KitsuneSectionHeading(title = "Last Read")
@@ -181,6 +184,7 @@ private fun HomeSuccessContent(
                     onClick = onOpenHistoryClick
                 )
             }
+        }
         }
     }
 }
@@ -299,9 +303,11 @@ private fun HomeLastReadPopulatedCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
+                                .clip(MaterialTheme.shapes.extraSmall),
                             color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            gapSize = 0.dp,
+                            drawStopIndicator = {}
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(

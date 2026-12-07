@@ -96,8 +96,10 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.entity.ComicEntity
+import com.example.kitsune.ui.components.KitsuneComicCoverCard
 import com.example.kitsune.ui.components.KitsuneDisplayAndSortingSheet
 import com.example.kitsune.ui.components.KitsuneSegmentedControl
+import com.example.kitsune.ui.components.KitsuneStatusFilterBar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -413,7 +415,6 @@ private fun EmptyComicsDirectoryView(
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(Spacing.small)
     ) {
-        StorageRootCard(itemCount = 0)
         LibrarySearchBar(
             searchQuery = "",
             onSearchQueryChange = {}
@@ -484,43 +485,6 @@ private fun NoValidChaptersView(
 }
 
 @Composable
-private fun StorageRootCard(
-    itemCount: Int,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = Spacing.small),
-        shape = ComponentShapes.card,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.large, vertical = Spacing.medium),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Storage Root",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "On this device: $itemCount local items",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun LibrarySuccessView(
     comics: List<ComicEntity>,
     bookmarkedComicIds: Set<Long>,
@@ -566,8 +530,6 @@ private fun LibrarySuccessView(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        StorageRootCard(itemCount = comics.size)
-
         if (isSelectionMode) {
             SelectionActionBar(
                 selectedCount = selectedComicIds.size,
@@ -576,23 +538,21 @@ private fun LibrarySuccessView(
                 onClear = { viewModel.clearSelection() },
                 onAddToCollection = { showAddToCollectionDialog = true }
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(Spacing.small))
         } else {
             LibrarySearchBar(
                 searchQuery = searchQuery,
                 onSearchQueryChange = { viewModel.onSearchQueryChanged(it) }
             )
-            LibraryStatusFilterRow(
-                statusFilter = statusFilter,
-                onStatusFilterSelect = { viewModel.setStatusFilter(it) }
+            KitsuneStatusFilterBar(
+                options = LibraryStatusFilter.entries.map { it to it.displayName },
+                selected = statusFilter,
+                onSelected = { viewModel.setStatusFilter(it) },
+                modifier = Modifier.padding(bottom = Spacing.small)
             )
             ActiveFilterSummaryBar(
-                sortOption = sortOption,
-                statusFilter = statusFilter,
                 isBookmarkedOnly = isBookmarkedOnly,
-                searchQuery = searchQuery,
-                onOpenDisplaySheet = onOpenDisplaySheet,
-                onResetClick = { viewModel.resetFiltersAndSorting() }
+                onOpenDisplaySheet = onOpenDisplaySheet
             )
         }
 
@@ -649,166 +609,54 @@ private fun LibrarySuccessView(
                     items = comics,
                     key = { it.id },
                 ) { comic ->
-                    ComicGridItemCard(
+                    KitsuneComicCoverCard(
                         comic = comic,
-                        isBookmarked = bookmarkedComicIds.contains(comic.id),
+                        resolveCoverFile = { viewModel.getExistingCoverFile(it) },
                         isSelected = selectedComicIds.contains(comic.id),
-                        isSelectionMode = isSelectionMode,
-                        viewModel = viewModel,
-                        onClick = { onComicClick(comic.id) },
+                        isBookmarkedDimmed = bookmarkedComicIds.contains(comic.id),
+                        membershipContentDescription = if (bookmarkedComicIds.contains(comic.id)) {
+                            "Comic is in bookmark collection"
+                        } else {
+                            "Comic is not in bookmark collection"
+                        },
+                        onClick = {
+                            if (isSelectionMode) {
+                                viewModel.toggleComicSelection(comic.id)
+                            } else {
+                                onComicClick(comic.id)
+                            }
+                        },
+                        onLongClick = {
+                            viewModel.toggleComicSelection(comic.id)
+                        }
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun LibraryStatusFilterRow(
-    statusFilter: LibraryStatusFilter,
-    onStatusFilterSelect: (LibraryStatusFilter) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = Spacing.small),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        LibraryStatusFilter.entries.forEach { filter ->
-            FilterChip(
-                selected = statusFilter == filter,
-                onClick = { onStatusFilterSelect(filter) },
-                shape = ComponentShapes.chip,
-                modifier = Modifier.weight(1f),
-                label = {
-                    Text(
-                        text = filter.displayName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-            )
         }
     }
 }
 
 @Composable
 private fun ActiveFilterSummaryBar(
-    sortOption: SortOption,
-    statusFilter: LibraryStatusFilter,
     isBookmarkedOnly: Boolean,
-    searchQuery: String,
     onOpenDisplaySheet: () -> Unit,
-    onResetClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hasActiveFilter = searchQuery.isNotBlank() ||
-        isBookmarkedOnly ||
-        sortOption != SortOption.TITLE_ASC ||
-        statusFilter != LibraryStatusFilter.ALL
-    if (!hasActiveFilter) return
+    if (!isBookmarkedOnly) return
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = Spacing.small),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.small),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            if (isBookmarkedOnly) {
-                FilterChip(
-                    selected = true,
-                    onClick = onOpenDisplaySheet,
-                    shape = ComponentShapes.chip,
-                    label = { Text("Bookmarked") }
-                )
-            }
-        }
-        IconButton(onClick = onResetClick) {
-            Icon(
-                imageVector = Icons.Default.RestartAlt,
-                contentDescription = "Reset Filter & Sorting",
-                tint = MaterialTheme.colorScheme.primary
-            )
-        }
-    }
-}
-
-@Composable
-private fun FilterAndSortControlBar(
-    sortOption: SortOption,
-    isBookmarkedOnly: Boolean,
-    searchQuery: String,
-    gridColumns: Int,
-    onSortOptionChange: (SortOption) -> Unit,
-    onBookmarkedFilterChange: (Boolean) -> Unit,
-    onGridColumnsChange: (Int) -> Unit,
-    onResetClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LazyRow(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        item {
-            FilterChip(
-                selected = isBookmarkedOnly,
-                onClick = { onBookmarkedFilterChange(!isBookmarkedOnly) },
-                shape = ComponentShapes.chip,
-                label = { Text("Bookmarked") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = if (isBookmarkedOnly) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        contentDescription = null,
-                        tint = if (isBookmarkedOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
-        }
-
-        items(SortOption.entries.toTypedArray()) { option ->
-            FilterChip(
-                selected = sortOption == option,
-                onClick = { onSortOptionChange(option) },
-                shape = ComponentShapes.chip,
-                label = { Text(option.displayName) }
-            )
-        }
-
-        listOf(2, 3, 4).forEach { columns ->
-            item {
-                FilterChip(
-                    selected = gridColumns == columns,
-                    onClick = { onGridColumnsChange(columns) },
-                    shape = ComponentShapes.chip,
-                    label = { Text("${columns}x") }
-                )
-            }
-        }
-
-        if (searchQuery.isNotBlank() || isBookmarkedOnly || sortOption != SortOption.TITLE_ASC) {
-            item {
-                IconButton(onClick = onResetClick) {
-                    Icon(
-                        imageVector = Icons.Default.RestartAlt,
-                        contentDescription = "Reset Filter & Sorting",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
+        FilterChip(
+            selected = true,
+            onClick = onOpenDisplaySheet,
+            shape = ComponentShapes.chip,
+            label = { Text("Bookmarked") }
+        )
     }
 }
 
@@ -844,17 +692,15 @@ private fun SearchNoResultsView(
             searchQuery = searchQuery,
             onSearchQueryChange = { viewModel.onSearchQueryChanged(it) }
         )
-        LibraryStatusFilterRow(
-            statusFilter = statusFilter,
-            onStatusFilterSelect = { viewModel.setStatusFilter(it) }
+        KitsuneStatusFilterBar(
+            options = LibraryStatusFilter.entries.map { it to it.displayName },
+            selected = statusFilter,
+            onSelected = { viewModel.setStatusFilter(it) },
+            modifier = Modifier.padding(bottom = Spacing.small)
         )
         ActiveFilterSummaryBar(
-            sortOption = sortOption,
-            statusFilter = statusFilter,
             isBookmarkedOnly = isBookmarkedOnly,
-            searchQuery = searchQuery,
-            onOpenDisplaySheet = onOpenDisplaySheet,
-            onResetClick = { viewModel.resetFiltersAndSorting() }
+            onOpenDisplaySheet = onOpenDisplaySheet
         )
         Spacer(modifier = Modifier.height(Spacing.extraLarge))
         Icon(
@@ -1044,7 +890,7 @@ private fun ComicCoverImage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.18f))
+                    .background(Color.Black.copy(alpha = 0.45f))
             )
         }
     }
@@ -1124,8 +970,11 @@ private fun SelectionActionBar(
     onAddToCollection: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Matches exact combined height of LibrarySearchBar (56dp) + KitsuneStatusFilterBar (56dp) = 112dp (104dp + 8dp Spacer)
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(104.dp),
         shape = ComponentShapes.card,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer
@@ -1133,24 +982,16 @@ private fun SelectionActionBar(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.medium, vertical = Spacing.small),
-            verticalArrangement = Arrangement.spacedBy(Spacing.extraSmall)
+                .fillMaxSize()
+                .padding(horizontal = Spacing.medium, vertical = Spacing.extraSmall),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "$selectedCount / $allCount Selected",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onSelectAll) {
-                        Text("Select All")
-                    }
                     IconButton(onClick = onClear) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -1158,6 +999,18 @@ private fun SelectionActionBar(
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
+                    Text(
+                        text = "$selectedCount / $allCount Selected",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1
+                    )
+                }
+                TextButton(
+                    onClick = onSelectAll,
+                    modifier = Modifier.heightIn(min = com.example.kitsune.ui.theme.ButtonSizes.defaultHeight)
+                ) {
+                    Text("Select All", maxLines = 1)
                 }
             }
             Button(
@@ -1219,7 +1072,7 @@ private fun ComicListItemCard(
             Box(
                 modifier = Modifier
                     .width(56.dp)
-                    .aspectRatio(0.70f)
+                    .aspectRatio(5f / 7f)
             ) {
                 ComicCoverImage(
                     comic = comic,

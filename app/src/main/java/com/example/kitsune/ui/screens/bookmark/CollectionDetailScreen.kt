@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -69,7 +70,9 @@ import coil.request.SuccessResult
 import com.example.kitsune.data.CoverCacheResult
 import com.example.kitsune.data.entity.ComicEntity
 import com.example.kitsune.ui.components.KitsuneBackToolbar
+import com.example.kitsune.ui.components.KitsuneComicCoverCard
 import com.example.kitsune.ui.components.KitsuneDisplayAndSortingSheet
+import com.example.kitsune.ui.components.KitsuneStatusFilterBar
 import com.example.kitsune.ui.components.KitsuneEmptyState
 import com.example.kitsune.ui.components.KitsuneSearchField
 import com.example.kitsune.ui.screens.library.CoverUiState
@@ -233,8 +236,24 @@ private fun CollectionDetailContent(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Header with Back and Collection Title (remains fixed in both normal and bulk selection modes)
+        KitsuneBackToolbar(
+            title = state.collection.name,
+            onBack = onBackClick,
+            badgeCount = state.comics.size,
+            actions = {
+                IconButton(onClick = { showSortAndGridSheet = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Display and Filter Options"
+                    )
+                }
+            }
+        )
+
+        Spacer(modifier = Modifier.height(Spacing.small))
+
         if (state.isSelectionMode) {
-            Spacer(modifier = Modifier.height(8.dp))
             BookmarkSelectionActionBar(
                 selectedCount = state.selectedComicIds.size,
                 allCount = state.comics.size,
@@ -242,26 +261,9 @@ private fun CollectionDetailContent(
                 onClear = { viewModel.clearSelection() },
                 onRemoveFromCollection = { showRemoveConfirmationDialog = true }
             )
-            Spacer(modifier = Modifier.height(8.dp))
-        } else {
-            // Header with Back and Collection Title
-            KitsuneBackToolbar(
-                title = state.collection.name,
-                onBack = onBackClick,
-                badgeCount = state.comics.size,
-                actions = {
-                    IconButton(onClick = { showSortAndGridSheet = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = "Display and Filter Options"
-                        )
-                    }
-                }
-            )
-
             Spacer(modifier = Modifier.height(Spacing.small))
-
-            // Search Bar
+        } else {
+            // Search Bar (48dp + 8dp = 56dp)
             KitsuneSearchField(
                 value = state.searchQuery,
                 onValueChange = { viewModel.onSearchQueryChanged(it) },
@@ -269,23 +271,13 @@ private fun CollectionDetailContent(
                 modifier = Modifier.padding(bottom = Spacing.small)
             )
 
-            // Status Filters Row (All, Completed, Not Completed) per Decision K-26
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = Spacing.small),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BookmarkStatusFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = state.statusFilter == filter,
-                        onClick = { viewModel.setStatusFilter(filter) },
-                        label = { Text(filter.displayName) }
-                    )
-                }
-            }
-
+            // Status Filters Row (48dp + 8dp = 56dp -> total 112dp)
+            KitsuneStatusFilterBar(
+                options = BookmarkStatusFilter.entries.map { it to it.displayName },
+                selected = state.statusFilter,
+                onSelected = { viewModel.setStatusFilter(it) },
+                modifier = Modifier.padding(bottom = Spacing.small)
+            )
         }
 
         if (state.comics.isEmpty()) {
@@ -335,168 +327,21 @@ private fun CollectionDetailContent(
                     items = state.comics,
                     key = { it.id }
                 ) { comic ->
-                    BookmarkComicGridCard(
+                    KitsuneComicCoverCard(
                         comic = comic,
+                        resolveCoverFile = { viewModel.getExistingCoverFile(it) },
                         isSelected = state.selectedComicIds.contains(comic.id),
-                        isSelectionMode = state.isSelectionMode,
-                        viewModel = viewModel,
-                        onClick = { onComicClick(comic.id) }
+                        onClick = {
+                            if (state.isSelectionMode) {
+                                viewModel.toggleComicSelection(comic.id)
+                            } else {
+                                onComicClick(comic.id)
+                            }
+                        },
+                        onLongClick = {
+                            viewModel.toggleComicSelection(comic.id)
+                        }
                     )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun BookmarkComicGridCard(
-    comic: ComicEntity,
-    isSelected: Boolean,
-    isSelectionMode: Boolean,
-    viewModel: CollectionDetailViewModel,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = {
-                    if (isSelectionMode) {
-                        viewModel.toggleComicSelection(comic.id)
-                    } else {
-                        onClick()
-                    }
-                },
-                onLongClick = {
-                    viewModel.toggleComicSelection(comic.id)
-                }
-            ),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Box {
-            Column {
-                BookmarkCoverImage(
-                    comic = comic,
-                    viewModel = viewModel
-                )
-                Column(modifier = Modifier.padding(8.dp)) {
-                    Text(
-                        text = comic.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (isSelected) {
-                Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "Selected",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BookmarkCoverImage(
-    comic: ComicEntity,
-    viewModel: CollectionDetailViewModel,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val coverState by produceState<CoverUiState>(
-        initialValue = CoverUiState.Loading,
-        key1 = comic.id,
-        key2 = comic.coverEntryPath,
-        key3 = comic.lastScannedAt
-    ) {
-        var acquiredFile: File? = null
-        try {
-            val file = viewModel.getExistingCoverFile(comic.id)
-
-            if (file == null || !file.isFile || !file.exists()) {
-                value = CoverUiState.Unavailable
-                return@produceState
-            }
-
-            acquiredFile = file
-
-            val request = ImageRequest.Builder(context)
-                .data(file)
-                .size(300, 420)
-                .build()
-
-            val imageLoader = context.imageLoader
-            val result = imageLoader.execute(request)
-
-            if (result is SuccessResult) {
-                val drawable = result.drawable
-                val bitmap = when (drawable) {
-                    is BitmapDrawable -> drawable.bitmap
-                    else -> {
-                        val width = drawable.intrinsicWidth.coerceAtLeast(1)
-                        val height = drawable.intrinsicHeight.coerceAtLeast(1)
-                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        val canvas = Canvas(bmp)
-                        drawable.setBounds(0, 0, width, height)
-                        drawable.draw(canvas)
-                        bmp
-                    }
-                }
-                value = CoverUiState.Loaded(bitmap.asImageBitmap())
-            } else {
-                value = CoverUiState.Error
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            value = CoverUiState.Error
-        } finally {
-            acquiredFile?.let { file ->
-                withContext(NonCancellable) {
-                    viewModel.releaseCoverFile(file)
-                }
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(0.7f),
-        contentAlignment = Alignment.Center
-    ) {
-        when (val state = coverState) {
-            is CoverUiState.Loaded -> {
-                Image(
-                    painter = BitmapPainter(state.imageBitmap),
-                    contentDescription = "Cover for ${comic.title}",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            else -> {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
             }
         }
@@ -513,47 +358,57 @@ private fun BookmarkSelectionActionBar(
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(104.dp),
+        shape = com.example.kitsune.ui.theme.ComponentShapes.card,
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer
         )
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .padding(horizontal = Spacing.medium, vertical = Spacing.extraSmall),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "$selectedCount / $allCount Selected",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onSelectAll) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClear) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear Selection",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Text(
+                        text = "$selectedCount / $allCount Selected",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                TextButton(
+                    onClick = onSelectAll,
+                    modifier = Modifier.heightIn(min = com.example.kitsune.ui.theme.ButtonSizes.defaultHeight)
+                ) {
                     Text("Select All")
                 }
-                Button(
-                    onClick = onRemoveFromCollection,
-                    enabled = selectedCount > 0,
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Text("Remove from Collection")
-                }
-                IconButton(onClick = onClear) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Clear Selection",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
+            }
+            Button(
+                onClick = onRemoveFromCollection,
+                enabled = selectedCount > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = com.example.kitsune.ui.theme.ButtonSizes.defaultHeight),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error
+                )
+            ) {
+                Text("Remove from Collection")
             }
         }
     }

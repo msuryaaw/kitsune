@@ -194,13 +194,18 @@ class LibraryViewModel(
                                 searchFiltered
                             }
 
-                            // 3. Completion Status Filter (K-30)
+                            // 3. Completion Status Filter (K-30, batch query)
                             val statusFiltered = when (currentStatusFilter) {
                                 LibraryStatusFilter.ALL -> bookmarkFiltered
-                                LibraryStatusFilter.COMPLETED ->
-                                    bookmarkFiltered.filter { libraryRepository.isComicCompleted(it.id) }
-                                LibraryStatusFilter.NOT_COMPLETED ->
-                                    bookmarkFiltered.filter { !libraryRepository.isComicCompleted(it.id) }
+                                LibraryStatusFilter.COMPLETED,
+                                LibraryStatusFilter.NOT_COMPLETED -> {
+                                    val completionMap = libraryRepository.getCompletionMapByRoot(
+                                        rootUri,
+                                        bookmarkFiltered.map { it.id }
+                                    )
+                                    val wantCompleted = currentStatusFilter == LibraryStatusFilter.COMPLETED
+                                    bookmarkFiltered.filter { (completionMap[it.id] == true) == wantCompleted }
+                                }
                             }
 
                             // 4. Natural Deterministic Sorting

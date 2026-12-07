@@ -88,8 +88,15 @@ class CollectionDetailViewModel(
 
                                     val statusFiltered = when (filter) {
                                         BookmarkStatusFilter.ALL -> searchFiltered
-                                        BookmarkStatusFilter.COMPLETED -> searchFiltered.filter { libraryRepository.isComicCompleted(it.id) }
-                                        BookmarkStatusFilter.NOT_COMPLETED -> searchFiltered.filter { !libraryRepository.isComicCompleted(it.id) }
+                                        BookmarkStatusFilter.COMPLETED,
+                                        BookmarkStatusFilter.NOT_COMPLETED -> {
+                                            val completionMap = libraryRepository.getCompletionMapByRoot(
+                                                rootUri,
+                                                searchFiltered.map { it.id }
+                                            )
+                                            val wantCompleted = filter == BookmarkStatusFilter.COMPLETED
+                                            searchFiltered.filter { (completionMap[it.id] == true) == wantCompleted }
+                                        }
                                     }
 
                                     val sortedComics = when (sort) {
